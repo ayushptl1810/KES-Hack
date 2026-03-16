@@ -4,6 +4,8 @@ import { AuthProvider } from "./context/AuthContext";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import DeepfakeDetection from "./pages/DeepfakeDetection";
+import Dashboard from "./pages/Dashboard";
+import PhishingDashboard from "./pages/PhishingDashboard";
 
 function App() {
   return (
@@ -14,6 +16,8 @@ function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/login" element={<Login />} />
             <Route path="/deepfake" element={<DeepfakeDetection />} />
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/dashboard/phishing" element={<PhishingDashboard />} />
           </Routes>
         </Router>
       </AuthProvider>
