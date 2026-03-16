@@ -1,25 +1,39 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Mail, Lock, Eye, EyeOff } from "lucide-react";
 import { GoogleLogin } from "@react-oauth/google";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 
 export default function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
-  const { handleLoginSuccess, handleLoginError, loading, error } = useAuth();
+  const { user, handleLoginSuccess, handleLoginError, loading, error } =
+    useAuth();
   const googleButtonRef = useRef(null);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (user) {
+      navigate("/");
+    }
+  }, [user, navigate]);
 
   const handleGoogleClick = () => {
     googleButtonRef.current?.querySelector("div[role='button']")?.click();
+  };
+
+  const handleManualLogin = (e) => {
+    e.preventDefault();
+    navigate("/"); // Redirect to landing manually if Google isn't used
   };
 
   return (
     <div className="relative z-10 w-full lg:w-[38%] h-screen flex flex-col justify-center px-8 sm:px-12 md:px-20 lg:px-16 xl:px-24 bg-black/20 backdrop-blur-3xl border-l border-white/10 shadow-2xl">
       <div className="w-full max-w-sm mx-auto">
         <div className="mb-12 text-center lg:text-left">
-          <h2 className="text-sm font-black text-blue-400 uppercase tracking-[0.3em] mb-3 drop-shadow-sm">
+          <h2 className="font-mono text-sm font-black text-blue-400 uppercase tracking-[0.3em] mb-3 drop-shadow-sm">
             LUMINA
           </h2>
-          <h3 className="text-4xl font-extrabold text-white mb-3 tracking-tight drop-shadow-md">
+          <h3 className="font-display text-4xl font-extrabold text-white mb-3 tracking-tight drop-shadow-md">
             Sign In
           </h3>
           <p className="text-base text-white/90 font-bold drop-shadow-sm">
@@ -27,11 +41,11 @@ export default function LoginForm() {
           </p>
         </div>
 
-        <form className="space-y-6" onSubmit={(e) => e.preventDefault()}>
+        <form className="space-y-6" onSubmit={handleManualLogin}>
           {/* Email Field */}
           <div className="space-y-2">
             <label
-              className="block text-xs font-black text-white/80 uppercase tracking-widest ml-1"
+              className="font-mono block text-[10px] font-black text-white/80 uppercase tracking-widest ml-1"
               htmlFor="email"
             >
               Email Address
@@ -54,7 +68,7 @@ export default function LoginForm() {
           <div className="space-y-2">
             <div className="flex justify-between items-center ml-1">
               <label
-                className="block text-xs font-black text-white/80 uppercase tracking-widest"
+                className="font-mono block text-[10px] font-black text-white/80 uppercase tracking-widest"
                 htmlFor="password"
               >
                 Password
@@ -108,7 +122,7 @@ export default function LoginForm() {
               type="submit"
               className="w-full relative flex justify-center items-center py-4 px-4 rounded-2xl shadow-xl text-sm font-black text-white bg-blue-600 hover:bg-blue-500 transform transition-all hover:scale-[1.02] active:scale-[0.98] overflow-hidden group shadow-blue-500/40"
             >
-              <span className="relative z-10 flex items-center uppercase tracking-widest text-[11px]">
+              <span className="font-mono relative z-10 flex items-center uppercase tracking-widest text-[11px]">
                 Authenticate
                 <svg
                   className="ml-2 w-4 h-4 transform group-hover:translate-x-1 transition-transform"
@@ -129,7 +143,7 @@ export default function LoginForm() {
 
           <div className="flex items-center my-8">
             <div className="flex-grow border-t border-white/20"></div>
-            <span className="px-4 text-[10px] text-white/60 font-black uppercase tracking-[0.3em] shrink-0">
+            <span className="font-mono px-4 text-[10px] text-white/60 font-black uppercase tracking-[0.3em] shrink-0">
               OR
             </span>
             <div className="flex-grow border-t border-white/20"></div>
@@ -149,7 +163,7 @@ export default function LoginForm() {
               type="button"
               onClick={handleGoogleClick}
               disabled={loading}
-              className="w-full flex justify-center items-center py-4 px-4 border border-white/20 rounded-2xl bg-white/10 text-xs font-black text-white hover:bg-white/20 transition-all hover:scale-[1.02] active:scale-[0.98] shadow-lg disabled:opacity-50"
+              className="font-mono w-full flex justify-center items-center py-4 px-4 border border-white/20 rounded-2xl bg-white/10 text-xs font-black text-white hover:bg-white/20 transition-all hover:scale-[1.02] active:scale-[0.98] shadow-lg disabled:opacity-50 tracking-wider"
             >
               <svg
                 className="h-5 w-5 mr-3"
