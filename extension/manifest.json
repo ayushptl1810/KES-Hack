@@ -6,7 +6,9 @@
   "permissions": [
     "webNavigation",
     "storage",
-    "activeTab"
+    "activeTab",
+    "notifications",
+    "scripting"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -19,6 +21,11 @@
       "matches": ["<all_urls>"],
       "js": ["content.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["https://mail.google.com/*"],
+      "js": ["gmail_content.js"],
+      "run_at": "document_idle"
     }
   ],
   "action": {

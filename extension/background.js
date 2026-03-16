@@ -3,7 +3,7 @@
  * Intercepts navigations and checks URLs against the backend API.
  */
 
-const API_BASE = 'http://localhost:5000';
+const API_BASE = 'http://localhost:8000';
 const RISK_THRESHOLD = 40; // Score at which we block
 
 // Cache of recently scanned safe URLs (to avoid re-checking)
@@ -59,6 +59,34 @@ async function analyzeUrl(url) {
     return await response.json();
   } catch (err) {
     console.error('Failed to reach PhishGuard API:', err.message);
+    return null;
+  }
+}
+
+/**
+ * Analyze email content via backend API
+ */
+async function analyzeEmail(subject, sender, bodyText, links) {
+  try {
+    const response = await fetch(`${API_BASE}/api/analyze-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject,
+        sender,
+        body_text: bodyText,
+        links
+      })
+    });
+
+    if (!response.ok) {
+      console.error('Email analysis API error:', response.status);
+      return null;
+    }
+
+    return await response.json();
+  } catch (err) {
+    console.error('Failed to reach email analysis API:', err.message);
     return null;
   }
 }
@@ -136,6 +164,41 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }).catch(() => {
       sendResponse(null);
     });
+    return true; // async response
+  }
+
+  if (message.type === 'CHECK_EMAIL') {
+    // Analyze email from Gmail
+    analyzeEmail(message.subject, message.sender, message.bodyText, message.links)
+      .then(result => {
+        if (result && result.riskScore >= RISK_THRESHOLD) {
+          // Show notification for suspicious email
+          const reasons = result.reasons.slice(0, 2); // First 2 reasons
+          const notificationMessage = reasons.length > 0
+            ? reasons.join('\n')
+            : 'Suspicious content detected';
+
+          chrome.notifications.create({
+            type: 'basic',
+            iconUrl: chrome.runtime.getURL('icons/shield-128.svg'),
+            title: `PhishGuard Alert (${result.riskScore}/100)`,
+            message: notificationMessage,
+            priority: 2,
+            requireInteraction: false // Auto-dismiss after 5 seconds
+          });
+
+          console.log('[PhishGuard] Email flagged:', {
+            riskScore: result.riskScore,
+            category: result.category,
+            sender: message.sender
+          });
+        }
+        sendResponse(result);
+      })
+      .catch(err => {
+        console.error('Email analysis failed:', err);
+        sendResponse(null);
+      });
     return true; // async response
   }
 

@@ -6,6 +6,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from ..services.phishing_analyzer import full_analysis
+from ..services.email_analyzer import get_email_analyzer
 from ..services.threats_manager import threats_manager
 from ..config import settings
 
@@ -16,6 +17,24 @@ router = APIRouter()
 
 class AnalyzeURLRequest(BaseModel):
     url: str
+
+
+class AnalyzeEmailRequest(BaseModel):
+    subject: str
+    sender: str
+    body_text: str
+    links: list[str] = []
+    headers: dict | None = None
+
+
+class EmailAnalysisResponse(BaseModel):
+    safe: bool
+    riskScore: int
+    confidence: float
+    reasons: list[str]
+    category: str
+    timestamp: str
+    analysis: dict
 
 
 class PhishingResponse(BaseModel):
@@ -46,6 +65,54 @@ async def analyze_url(request: AnalyzeURLRequest):
         return PhishingResponse(**threat)
     except Exception as e:
         logger.error(f"Analysis error: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error during analysis")
+
+
+@router.post("/analyze-email", response_model=EmailAnalysisResponse, tags=["Phishing"])
+async def analyze_email(request: AnalyzeEmailRequest):
+    """
+    Analyze an email for phishing, malicious links, and header anomalies.
+
+    Performs three parallel analyses:
+    - Intent & Sentiment: Detects phishing language and urgency tactics
+    - URL Analysis: Checks all embedded links for malware/phishing
+    - Header Anomaly: Detects domain spoofing and suspicious sender patterns
+
+    Returns: Combined risk score with detailed reasons for detection
+    """
+    if not request.subject and not request.body_text:
+        raise HTTPException(status_code=400, detail="Email subject or body is required")
+
+    try:
+        analyzer = get_email_analyzer()
+        result = await analyzer.analyze_email(
+            subject=request.subject,
+            sender=request.sender,
+            body_text=request.body_text,
+            links=request.links,
+            headers=request.headers,
+            phishing_analyzer=None  # Will use rule-based URL analysis
+        )
+
+        # For URL analysis, optionally use the existing phishing_analyzer
+        if request.links:
+            try:
+                result_with_urls = await analyzer.analyze_email(
+                    subject=request.subject,
+                    sender=request.sender,
+                    body_text=request.body_text,
+                    links=request.links,
+                    headers=request.headers,
+                    phishing_analyzer=None  # Use rule-based, not full async analyzer
+                )
+                result = result_with_urls
+            except Exception as e:
+                logger.warning(f"URL analysis in email failed: {e}")
+                # Continue with basic result
+
+        return EmailAnalysisResponse(**result)
+    except Exception as e:
+        logger.error(f"Email analysis error: {e}")
         raise HTTPException(status_code=500, detail="Internal server error during analysis")
 
 
