@@ -48,6 +48,10 @@ app.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 # Routes - Phishing Detection
 app.include_router(phishing.router, prefix="/api", tags=["phishing"])
 
+# Routes - Authentication
+from .api import auth
+app.include_router(auth.router, prefix="/auth", tags=["auth"])
+
 
 # Routes - Deepfake Detection
 @app.post("/detect/audio", response_model=DeepfakeResponse, tags=["Detection"])
