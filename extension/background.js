@@ -3,7 +3,7 @@
  * Intercepts navigations and checks URLs against the backend API.
  */
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = "http://localhost:8000";
 const RISK_THRESHOLD = 40; // Score at which we block
 
 // Cache of recently scanned safe URLs (to avoid re-checking)
@@ -26,8 +26,14 @@ let pendingDeepfakeResult = null;
 
 // Extension-internal URLs we should never check
 const SKIP_PATTERNS = [
-  'chrome://', 'chrome-extension://', 'about:', 'edge://',
-  'moz-extension://', 'data:',  'blob:', 'javascript:'
+  "chrome://",
+  "chrome-extension://",
+  "about:",
+  "edge://",
+  "moz-extension://",
+  "data:",
+  "blob:",
+  "javascript:",
 ];
 
 /**
@@ -35,7 +41,7 @@ const SKIP_PATTERNS = [
  */
 function shouldSkip(url) {
   if (!url) return true;
-  return SKIP_PATTERNS.some(pattern => url.startsWith(pattern));
+  return SKIP_PATTERNS.some((pattern) => url.startsWith(pattern));
 }
 
 /**
@@ -57,19 +63,19 @@ function isCachedSafe(url) {
 async function analyzeUrl(url) {
   try {
     const response = await fetch(`${API_BASE}/api/analyze-url`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url })
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
     });
 
     if (!response.ok) {
-      console.error('API error:', response.status);
+      console.error("API error:", response.status);
       return null;
     }
 
     return await response.json();
   } catch (err) {
-    console.error('Failed to reach PhishGuard API:', err.message);
+    console.error("Failed to reach PhishGuard API:", err.message);
     return null;
   }
 }
@@ -80,24 +86,24 @@ async function analyzeUrl(url) {
 async function analyzeEmail(subject, sender, bodyText, links) {
   try {
     const response = await fetch(`${API_BASE}/api/analyze-email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         subject,
         sender,
         body_text: bodyText,
-        links
-      })
+        links,
+      }),
     });
 
     if (!response.ok) {
-      console.error('Email analysis API error:', response.status);
+      console.error("Email analysis API error:", response.status);
       return null;
     }
 
     return await response.json();
   } catch (err) {
-    console.error('Failed to reach email analysis API:', err.message);
+    console.error("Failed to reach email analysis API:", err.message);
     return null;
   }
 }
@@ -114,7 +120,7 @@ async function analyzeMediaForDeepfake(mediaUrl, mediaType) {
         success: false,
         error: `${platform.toUpperCase()} videos are protected by DRM and cannot be directly analyzed. Try downloading the video first if permitted.`,
         mediaUrl,
-        timestamp: Date.now()
+        timestamp: Date.now(),
       };
     }
 
@@ -139,7 +145,7 @@ async function analyzeMediaForDeepfake(mediaUrl, mediaType) {
     // Cache result
     deepfakeCache.set(mediaUrl, {
       timestamp: Date.now(),
-      result
+      result,
     });
 
     // Save to history
@@ -151,7 +157,7 @@ async function analyzeMediaForDeepfake(mediaUrl, mediaType) {
       success: false,
       error: error.message,
       mediaUrl,
-      timestamp: Date.now()
+      timestamp: Date.now(),
     };
   }
 }
@@ -161,12 +167,15 @@ async function analyzeMediaForDeepfake(mediaUrl, mediaType) {
  */
 async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
   try {
-    console.log('[PhishGuard] Downloading media for deepfake analysis:', mediaUrl);
+    console.log(
+      "[PhishGuard] Downloading media for deepfake analysis:",
+      mediaUrl,
+    );
 
     // Download file
     const response = await fetch(mediaUrl, {
-      method: 'GET',
-      headers: { 'Accept': '*/*' }
+      method: "GET",
+      headers: { Accept: "*/*" },
     });
 
     if (!response.ok) {
@@ -174,7 +183,7 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
     }
 
     // Check file size
-    const contentLength = response.headers.get('content-length');
+    const contentLength = response.headers.get("content-length");
     if (contentLength && parseInt(contentLength) > MAX_FILE_SIZE) {
       const sizeMB = Math.round(parseInt(contentLength) / 1024 / 1024);
       throw new Error(`File too large (${sizeMB}MB). Maximum file size: 500MB`);
@@ -184,16 +193,16 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
 
     // Prepare FormData for multipart upload
     const formData = new FormData();
-    const fileName = getFileNameFromUrl(mediaUrl);
-    formData.append('file', blob, fileName);
+    const fileName = getFileNameFromUrl(mediaUrl, mediaType);
+    formData.append("file", blob, fileName);
 
-    console.log('[PhishGuard] Uploading to deepfake detection API...');
+    console.log("[PhishGuard] Uploading to deepfake detection API...");
 
     // Send to backend
     const startTime = Date.now();
     const analysisResponse = await fetch(DEEPFAKE_API_ENDPOINT, {
-      method: 'POST',
-      body: formData
+      method: "POST",
+      body: formData,
       // Do NOT set Content-Type header - browser will set it with boundary
     });
 
@@ -205,14 +214,15 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
     const analysisTime = Date.now() - startTime;
 
     // Normalize verdict
-    const verdict = analysisData.is_deepfake === true ? 'DEEPFAKE' :
-                   analysisData.is_deepfake === false ? 'AUTHENTIC' :
-                   'INCONCLUSIVE';
+    const verdict =
+      analysisData.is_deepfake === true ? "DEEPFAKE"
+      : analysisData.is_deepfake === false ? "AUTHENTIC"
+      : "INCONCLUSIVE";
 
-    console.log('[PhishGuard] Deepfake analysis complete:', {
+    console.log("[PhishGuard] Deepfake analysis complete:", {
       verdict,
       confidence: analysisData.confidence,
-      analysisTime
+      analysisTime,
     });
 
     return {
@@ -224,11 +234,11 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
         is_deepfake: analysisData.is_deepfake,
         confidence: analysisData.confidence,
         verdict,
-        details: analysisData.details || {}
-      }
+        details: analysisData.details || {},
+      },
     };
   } catch (error) {
-    console.error('[PhishGuard] Deepfake analysis error:', error);
+    console.error("[PhishGuard] Deepfake analysis error:", error);
     throw error;
   }
 }
@@ -236,14 +246,24 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
 /**
  * Get file name from URL
  */
-function getFileNameFromUrl(url) {
+function getFileNameFromUrl(url, mediaType = "video") {
   try {
     const urlObj = new URL(url);
     const pathname = urlObj.pathname;
-    const fileName = pathname.substring(pathname.lastIndexOf('/') + 1) || 'media';
+    let fileName = pathname.substring(pathname.lastIndexOf("/") + 1) || "media";
+
+    // Ensure extension if missing
+    if (!fileName.includes(".")) {
+      if (mediaType === "audio") {
+        fileName += ".mp3";
+      } else {
+        fileName += ".mp4"; // Default to mp4 for video or auto
+      }
+    }
+
     return fileName;
   } catch {
-    return 'media';
+    return mediaType === "audio" ? "media.mp3" : "media.mp4";
   }
 }
 
@@ -254,11 +274,13 @@ function detectStreamingPlatform(url) {
   if (!url) return null;
   const urlLower = url.toLowerCase();
 
-  if (urlLower.includes('youtube.com') || urlLower.includes('youtu.be')) return 'youtube';
-  if (urlLower.includes('twitter.com') || urlLower.includes('x.com')) return 'twitter';
-  if (urlLower.includes('tiktok.com')) return 'tiktok';
-  if (urlLower.includes('instagram.com')) return 'instagram';
-  if (urlLower.includes('facebook.com')) return 'facebook';
+  if (urlLower.includes("youtube.com") || urlLower.includes("youtu.be"))
+    return "youtube";
+  if (urlLower.includes("twitter.com") || urlLower.includes("x.com"))
+    return "twitter";
+  if (urlLower.includes("tiktok.com")) return "tiktok";
+  if (urlLower.includes("instagram.com")) return "instagram";
+  if (urlLower.includes("facebook.com")) return "facebook";
 
   return null;
 }
@@ -268,7 +290,7 @@ function detectStreamingPlatform(url) {
  */
 async function saveDeepfakeAnalysis(result) {
   try {
-    const storage = await chrome.storage.local.get('deepfakeHistory');
+    const storage = await chrome.storage.local.get("deepfakeHistory");
     const history = storage.deepfakeHistory || [];
 
     // Add new result
@@ -276,8 +298,8 @@ async function saveDeepfakeAnalysis(result) {
       timestamp: result.timestamp,
       mediaUrl: result.mediaUrl,
       success: result.success,
-      verdict: result.data?.verdict || 'ERROR',
-      confidence: result.data?.confidence || 0
+      verdict: result.data?.verdict || "ERROR",
+      confidence: result.data?.confidence || 0,
     });
 
     // Keep only last 100 analyses
@@ -285,7 +307,7 @@ async function saveDeepfakeAnalysis(result) {
 
     await chrome.storage.local.set({ deepfakeHistory: history });
   } catch (err) {
-    console.error('[PhishGuard] Failed to save deepfake analysis:', err);
+    console.error("[PhishGuard] Failed to save deepfake analysis:", err);
   }
 }
 
@@ -296,32 +318,38 @@ function createDeepfakeContextMenus() {
   chrome.contextMenus.removeAll(() => {
     // Video elements context menu
     chrome.contextMenus.create({
-      id: 'deepfake-check-video',
-      title: '🎬 Check for Deepfakes',
-      contexts: ['video']
+      id: "deepfake-check-video",
+      title: "🎬 Check for Deepfakes",
+      contexts: ["video"],
     });
 
     // Audio elements context menu
     chrome.contextMenus.create({
-      id: 'deepfake-check-audio',
-      title: '🎵 Check for Deepfakes',
-      contexts: ['audio']
+      id: "deepfake-check-audio",
+      title: "🎵 Check for Deepfakes",
+      contexts: ["audio"],
     });
 
     // Links to media files
     chrome.contextMenus.create({
-      id: 'deepfake-check-link',
-      title: '🔍 Check Media for Deepfakes',
-      contexts: ['link'],
+      id: "deepfake-check-link",
+      title: "🔍 Check Media for Deepfakes",
+      contexts: ["link"],
       targetUrlPatterns: [
-        '*://*/*.mp4', '*://*/*.webm', '*://*/*.mov',
-        '*://*/*.avi', '*://*/*.mkv',
-        '*://*/*.mp3', '*://*/*.wav', '*://*/*.ogg',
-        '*://*/*.m4a', '*://*/*.flac'
-      ]
+        "*://*/*.mp4",
+        "*://*/*.webm",
+        "*://*/*.mov",
+        "*://*/*.avi",
+        "*://*/*.mkv",
+        "*://*/*.mp3",
+        "*://*/*.wav",
+        "*://*/*.ogg",
+        "*://*/*.m4a",
+        "*://*/*.flac",
+      ],
     });
 
-    console.log('[PhishGuard] Context menus created for deepfake detection');
+    console.log("[PhishGuard] Context menus created for deepfake detection");
   });
 }
 
@@ -331,29 +359,29 @@ function createDeepfakeContextMenus() {
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   const menuItemId = info.menuItemId;
 
-  if (!menuItemId.startsWith('deepfake-check')) return;
+  if (!menuItemId.startsWith("deepfake-check")) return;
 
   let mediaUrl = null;
-  let mediaType = 'auto';
+  let mediaType = "auto";
 
   // Get media source based on context
   switch (menuItemId) {
-    case 'deepfake-check-video':
+    case "deepfake-check-video":
       mediaUrl = info.srcUrl;
-      mediaType = 'video';
+      mediaType = "video";
       break;
-    case 'deepfake-check-audio':
+    case "deepfake-check-audio":
       mediaUrl = info.srcUrl;
-      mediaType = 'audio';
+      mediaType = "audio";
       break;
-    case 'deepfake-check-link':
+    case "deepfake-check-link":
       mediaUrl = info.linkUrl;
       mediaType = inferMediaType(mediaUrl);
       break;
   }
 
   if (!mediaUrl) {
-    console.error('[PhishGuard] No media URL found');
+    console.error("[PhishGuard] No media URL found");
     return;
   }
 
@@ -365,16 +393,16 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
  * Infer media type from URL extension
  */
 function inferMediaType(url) {
-  const videoExts = ['.mp4', '.webm', '.mov', '.avi', '.mkv'];
-  const audioExts = ['.mp3', '.wav', '.ogg', '.m4a', '.flac'];
+  const videoExts = [".mp4", ".webm", ".mov", ".avi", ".mkv"];
+  const audioExts = [".mp3", ".wav", ".ogg", ".m4a", ".flac"];
 
   for (const ext of videoExts) {
-    if (url.includes(ext)) return 'video';
+    if (url.includes(ext)) return "video";
   }
   for (const ext of audioExts) {
-    if (url.includes(ext)) return 'audio';
+    if (url.includes(ext)) return "audio";
   }
-  return 'auto';
+  return "auto";
 }
 
 /**
@@ -386,35 +414,38 @@ function openDeepfakeResultModal(mediaUrl, mediaType) {
     try {
       chrome.windows.remove(deepfakeResultWindow.id);
     } catch (err) {
-      console.log('[PhishGuard] Previous result window already closed');
+      console.log("[PhishGuard] Previous result window already closed");
     }
   }
 
   // Create window
-  chrome.windows.create({
-    url: chrome.runtime.getURL('deepfake_result.html'),
-    type: 'popup',
-    width: 700,
-    height: 800,
-    focused: true
-  }, (window) => {
-    deepfakeResultWindow = window;
+  chrome.windows.create(
+    {
+      url: chrome.runtime.getURL("deepfake_result.html"),
+      type: "popup",
+      width: 700,
+      height: 800,
+      focused: true,
+    },
+    (window) => {
+      deepfakeResultWindow = window;
 
-    // Start analysis
-    analyzeMediaForDeepfake(mediaUrl, mediaType).then((result) => {
-      pendingDeepfakeResult = result;
+      // Start analysis
+      analyzeMediaForDeepfake(mediaUrl, mediaType).then((result) => {
+        pendingDeepfakeResult = result;
 
-      // Notify result window when ready
-      if (window.tabs && window.tabs[0]) {
-        chrome.tabs.sendMessage(window.tabs[0].id, {
-          type: 'DEEPFAKE_ANALYSIS_READY',
-          result
-        }).catch(() => {
-          // Window might not be ready yet, result will be fetched on demand
-        });
-      }
-    });
-  });
+        // Notify all extension pages (including our result window)
+        chrome.runtime
+          .sendMessage({
+            type: "DEEPFAKE_ANALYSIS_READY",
+            result,
+          })
+          .catch(() => {
+            // No receivers active yet, result will be fetched on demand
+          });
+      });
+    },
+  );
 }
 
 /**
@@ -436,11 +467,11 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   if (pendingChecks.has(url)) return;
 
   // Check if protection is enabled
-  const storage = await chrome.storage.local.get('protectionEnabled');
+  const storage = await chrome.storage.local.get("protectionEnabled");
   if (storage.protectionEnabled === false) return;
 
   // Check if this URL was allowed by the user
-  const allowed = await chrome.storage.local.get('allowedUrls');
+  const allowed = await chrome.storage.local.get("allowedUrls");
   const allowedUrls = allowed.allowedUrls || [];
   if (allowedUrls.includes(url)) return;
 
@@ -464,7 +495,8 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
     if (result.riskScore >= RISK_THRESHOLD) {
       // Redirect to warning page
-      const warningUrl = chrome.runtime.getURL('warning.html') +
+      const warningUrl =
+        chrome.runtime.getURL("warning.html") +
         `?url=${encodeURIComponent(url)}` +
         `&score=${result.riskScore}` +
         `&confidence=${result.confidence}` +
@@ -474,7 +506,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
       chrome.tabs.update(details.tabId, { url: warningUrl });
     }
   } catch (err) {
-    console.error('Check failed:', err);
+    console.error("Check failed:", err);
   } finally {
     pendingChecks.delete(url);
   }
@@ -484,53 +516,61 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
  * Listen for messages from content script
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message.type === 'CHECK_URL') {
-    analyzeUrl(message.url).then(result => {
-      sendResponse(result);
-    }).catch(() => {
-      sendResponse(null);
-    });
-    return true; // async response
-  }
-
-  if (message.type === 'CHECK_EMAIL') {
-    // Analyze email from Gmail
-    analyzeEmail(message.subject, message.sender, message.bodyText, message.links)
-      .then(result => {
-        if (result && result.riskScore >= RISK_THRESHOLD) {
-          // Show notification for suspicious email
-          const reasons = result.reasons.slice(0, 2); // First 2 reasons
-          const notificationMessage = reasons.length > 0
-            ? reasons.join('\n')
-            : 'Suspicious content detected';
-
-          chrome.notifications.create({
-            type: 'basic',
-            iconUrl: chrome.runtime.getURL('icons/shield-128.svg'),
-            title: `PhishGuard Alert (${result.riskScore}/100)`,
-            message: notificationMessage,
-            priority: 2,
-            requireInteraction: false // Auto-dismiss after 5 seconds
-          });
-
-          console.log('[PhishGuard] Email flagged:', {
-            riskScore: result.riskScore,
-            category: result.category,
-            sender: message.sender
-          });
-        }
+  if (message.type === "CHECK_URL") {
+    analyzeUrl(message.url)
+      .then((result) => {
         sendResponse(result);
       })
-      .catch(err => {
-        console.error('Email analysis failed:', err);
+      .catch(() => {
         sendResponse(null);
       });
     return true; // async response
   }
 
-  if (message.type === 'ALLOW_URL') {
+  if (message.type === "CHECK_EMAIL") {
+    // Analyze email from Gmail
+    analyzeEmail(
+      message.subject,
+      message.sender,
+      message.bodyText,
+      message.links,
+    )
+      .then((result) => {
+        if (result && result.riskScore >= RISK_THRESHOLD) {
+          // Show notification for suspicious email
+          const reasons = result.reasons.slice(0, 2); // First 2 reasons
+          const notificationMessage =
+            reasons.length > 0 ?
+              reasons.join("\n")
+            : "Suspicious content detected";
+
+          chrome.notifications.create({
+            type: "basic",
+            iconUrl: chrome.runtime.getURL("icons/shield-128.svg"),
+            title: `PhishGuard Alert (${result.riskScore}/100)`,
+            message: notificationMessage,
+            priority: 2,
+            requireInteraction: false, // Auto-dismiss after 5 seconds
+          });
+
+          console.log("[PhishGuard] Email flagged:", {
+            riskScore: result.riskScore,
+            category: result.category,
+            sender: message.sender,
+          });
+        }
+        sendResponse(result);
+      })
+      .catch((err) => {
+        console.error("Email analysis failed:", err);
+        sendResponse(null);
+      });
+    return true; // async response
+  }
+
+  if (message.type === "ALLOW_URL") {
     // User chose to continue anyway
-    chrome.storage.local.get('allowedUrls', (data) => {
+    chrome.storage.local.get("allowedUrls", (data) => {
       const urls = data.allowedUrls || [];
       urls.push(message.url);
       // Keep only last 100 allowed URLs
@@ -541,15 +581,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'GET_STATS') {
+  if (message.type === "GET_STATS") {
     fetch(`${API_BASE}/api/threats?limit=1`)
-      .then(r => r.json())
-      .then(data => sendResponse(data.stats))
+      .then((r) => r.json())
+      .then((data) => sendResponse(data.stats))
       .catch(() => sendResponse(null));
     return true;
   }
 
-  if (message.type === 'GET_DEEPFAKE_ANALYSIS_RESULT') {
+  if (message.type === "GET_DEEPFAKE_ANALYSIS_RESULT") {
     // Return pending result from context menu analysis
     if (pendingDeepfakeResult) {
       const result = pendingDeepfakeResult;
@@ -561,13 +601,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.type === 'RETRY_DEEPFAKE_ANALYSIS') {
+  if (message.type === "RETRY_DEEPFAKE_ANALYSIS") {
     // Retry analysis for the same media URL
-    analyzeMediaForDeepfake(message.mediaUrl, 'auto').then((result) => {
-      sendResponse(result);
-    }).catch(() => {
-      sendResponse(null);
-    });
+    analyzeMediaForDeepfake(message.mediaUrl, "auto")
+      .then((result) => {
+        sendResponse(result);
+      })
+      .catch(() => {
+        sendResponse(null);
+      });
     return true;
   }
 });
@@ -577,10 +619,10 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.storage.local.set({
     protectionEnabled: true,
     allowedUrls: [],
-    deepfakeHistory: []
+    deepfakeHistory: [],
   });
   createDeepfakeContextMenus();
-  console.log('🛡️ PhishGuard installed and active with deepfake detection');
+  console.log("🛡️ PhishGuard installed and active with deepfake detection");
 });
 
 // Also create context menus on startup
