@@ -8,8 +8,14 @@ export default function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const { user, handleLoginSuccess, handleLoginError, manualLogin, loading, error } =
-    useAuth();
+  const {
+    user,
+    handleLoginSuccess,
+    handleLoginError,
+    manualLogin,
+    loading,
+    error,
+  } = useAuth();
   const googleButtonRef = useRef(null);
   const navigate = useNavigate();
 
@@ -41,7 +47,7 @@ export default function LoginForm() {
       <div className="w-full max-w-sm mx-auto">
         <div className="mb-12 text-center lg:text-left">
           <h2 className="font-mono text-sm font-black text-blue-400 uppercase tracking-[0.3em] mb-3 drop-shadow-sm">
-            LUMINA
+            CRYPTIX
           </h2>
           <h3 className="font-display text-4xl font-extrabold text-white mb-3 tracking-tight drop-shadow-md">
             Sign In
