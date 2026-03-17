@@ -3,7 +3,7 @@
  * Controls the extension popup UI.
  */
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = "http://localhost:7860";
 
 document.addEventListener("DOMContentLoaded", async () => {
   const toggleBtn = document.getElementById("toggleBtn");

@@ -95,7 +95,7 @@ export default function LandingPricing() {
   // Handle successful payment - upgrade user subscription
   const handlePaymentSuccess = async (paymentId) => {
     try {
-      const apiUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+      const apiUrl = import.meta.env.VITE_API_URL || "http://127.0.0.1:7860";
 
       // Call backend to upgrade subscription
       const response = await fetch(`${apiUrl}/auth/upgrade-subscription`, {

@@ -71,7 +71,7 @@ export default function DeepfakeDetection() {
     const formData = new FormData();
     formData.append("file", file);
 
-    const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:8000";
+    const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
     try {
       const response = await fetch(`${apiUrl}/detect`, {

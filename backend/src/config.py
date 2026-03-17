@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     API_HOST: str = "0.0.0.0"
-    API_PORT: int = 8000
+    API_PORT: int = 7860
     DEBUG: bool = False
     DEVICE: str = "cpu"
     LOAD_DEEPFAKE_MODELS: bool = True

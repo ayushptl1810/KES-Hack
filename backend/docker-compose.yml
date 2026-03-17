@@ -5,10 +5,10 @@ services:
     build: .
     container_name: kes-hack-backend
     ports:
-      - "8000:8000"
+      - "7860:7860"
     environment:
       - API_HOST=0.0.0.0
-      - API_PORT=8000
+      - API_PORT=7860
       - DEBUG=False
       - DEVICE=cpu
       - LOG_LEVEL=INFO
@@ -19,7 +19,7 @@ services:
       - ./src:/app/src
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/health', timeout=5)"]
+      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:7860/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3

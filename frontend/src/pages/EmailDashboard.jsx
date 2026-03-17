@@ -26,7 +26,7 @@ import MetricCard from "../components/dashboard/MetricCard";
 import RiskGauge from "../components/dashboard/RiskGauge";
 import EmailAnalysisCard from "../components/email/EmailAnalysisCard";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
 /* ─── Main Component ──────────────────────────────────── */
 export default function EmailDashboard() {
