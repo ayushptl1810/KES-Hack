@@ -1,0 +1,13 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.git/
+.gitignore
+*.md
+.env.local
+tests/
+.pytest_cache/
+.vscode/
+.idea/
