@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .config import settings
-from .api import webhooks, phishing, xai, mitigation
+from .api import webhooks, phishing, xai, prompt_injection, mitigation
 from .services.deepfake_detection import detector
 from .services.deepfake_reasoning_engine import analyze_with_reasoning
 from .services.event_hub import event_hub
@@ -70,6 +70,9 @@ app.include_router(phishing.router, prefix="/api", tags=["phishing"])
 
 # Routes - XAI & Explainability
 app.include_router(xai.router, prefix="/api", tags=["xai"])
+
+# Routes - Prompt Injection Detection
+app.include_router(prompt_injection.router, prefix="/api", tags=["prompt_injection"])
 
 # Routes - Mitigation Reports
 app.include_router(mitigation.router, prefix="/api", tags=["mitigation"])
