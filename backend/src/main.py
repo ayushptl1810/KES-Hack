@@ -7,8 +7,12 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .config import settings
-from .api import webhooks, phishing
+from .api import webhooks, phishing, xai, mitigation
 from .services.deepfake_detection import detector
+from .services.deepfake_reasoning_engine import analyze_with_reasoning
+from .services.event_hub import event_hub
+from fastapi.responses import StreamingResponse
+import asyncio
 
 # Configure logging
 logging.basicConfig(
@@ -26,8 +30,12 @@ app = FastAPI(
 # CORS middleware for Frontend to communicate with Backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Adjust in production
-    allow_credentials=False,
+    allow_origins=[
+        "chrome-extension://*",
+        "http://localhost:5173",
+        "http://localhost:8000",
+    ],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -40,6 +48,18 @@ class DeepfakeResponse(BaseModel):
     message: str | None = None
     error: str | None = None
     details: dict | None = None
+    reasoning: str | None = None
+    key_factors: list | None = None
+
+
+@app.on_event("startup")
+async def startup_validate_llm():
+    """Validate Featherless LLM model availability at startup."""
+    try:
+        from .services.featherless_llm import validate_model
+        await validate_model()
+    except Exception as e:
+        logger.error(f"LLM model validation error during startup: {e}")
 
 
 # Routes - Webhooks
@@ -47,6 +67,23 @@ app.include_router(webhooks.router, prefix="/webhooks", tags=["webhooks"])
 
 # Routes - Phishing Detection
 app.include_router(phishing.router, prefix="/api", tags=["phishing"])
+
+# Routes - XAI & Explainability
+app.include_router(xai.router, prefix="/api", tags=["xai"])
+
+# Routes - Mitigation Reports
+app.include_router(mitigation.router, prefix="/api", tags=["mitigation"])
+
+from .services.voice_history_manager import voice_history_manager
+
+@app.get("/api/voice/history", tags=["Voice"])
+async def get_voice_history():
+    """Get recent voice call history."""
+    try:
+        return voice_history_manager.get_history()
+    except Exception as e:
+        logger.error(f"Error fetching voice history: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch voice history")
 
 # Routes - Authentication
 from .api import auth
