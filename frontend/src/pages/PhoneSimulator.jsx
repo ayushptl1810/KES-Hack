@@ -77,7 +77,7 @@ export default function PhoneSimulator() {
     const recognition = mic.current;
     if (!recognition) return;
     mic.current = null;
-    recognition.onresult = recognition.onend = null;
+    recognition.onresult = recognition.onend = recognition.onerror = null;
     recognition.abort();
     setListening(false);
   };
@@ -85,7 +85,8 @@ export default function PhoneSimulator() {
   useEffect(
     () => () => {
       window.speechSynthesis?.cancel();
-      mic.current?.abort();
+      dropMic();
+      call.current = null;
     },
     [],
   );
@@ -167,6 +168,7 @@ export default function PhoneSimulator() {
       setError(`Microphone: ${event.error}`);
     };
     recognition.onend = () => {
+      if (mic.current !== recognition) return;
       // The browser ends a session after a pause; only a click or a real error stops the mic.
       if (!recognition.done) {
         earlier = heard;
