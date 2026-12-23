@@ -5,6 +5,7 @@ using HuggingFace models for comprehensive phishing detection.
 """
 
 import logging
+import re
 from datetime import datetime
 from typing import Dict, List, Optional, Any
 import asyncio
@@ -25,6 +26,15 @@ BRAND_NAMES = ["apple", "microsoft", "google", "paypal", "amazon", "netflix", "f
 
 # Suspicious sender patterns
 SUSPICIOUS_SENDER_PATTERNS = ["noreply", "donotreply", "no-reply", "notification", "alert"]
+
+
+# Something a scam asks for or dangles.
+SCAM_CUES = re.compile(
+    r"https?://|www\.|[$₹€£]\s?\d|\b(account|password|passcode|otp|pin|bank|card|pay|payment|fee|money|"
+    r"transfer|refund|prize|won|winner|claim|gift|reward|lottery|loan|kyc|verify|click|log ?in|sign ?in|"
+    r"suspended|blocked|locked|urgent|invoice|bitcoin|crypto|ssn|credentials?)\b",
+    re.IGNORECASE,
+)
 
 
 class EmailAnalyzer:
@@ -199,7 +209,12 @@ class EmailAnalyzer:
             base_score = min(base_score, 35)  # Cap at 35 for keywords alone
 
         # Rule 2: Run HuggingFace phishing detection model
-        if self.phishing_model:
+        # ponytail: the model is trained on emails and calls short chat ("see you at lunch")
+        # phishing, so short text needs a scam cue before it is trusted. Retrain to drop this.
+        short_and_harmless = (
+            len(combined_text.split()) < 30 and not found_urgency and not SCAM_CUES.search(combined_text)
+        )
+        if self.phishing_model and not short_and_harmless:
             try:
                 # Truncate to 512 tokens for model efficiency
                 truncated = combined_text[:512]

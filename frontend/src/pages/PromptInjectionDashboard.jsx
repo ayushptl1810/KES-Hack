@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import Sidebar from "../components/shared/Sidebar";
 import MetricCard from "../components/dashboard/MetricCard";
+import RiskGauge from "../components/dashboard/RiskGauge";
 import PatternCard from "../components/promptInjection/PatternCard";
 import {
   Shield,

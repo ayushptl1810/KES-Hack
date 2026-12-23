@@ -4,6 +4,7 @@ import io
 from starlette.datastructures import FormData, UploadFile
 
 from src.services import ingest
+from src.services.email_analyzer import EmailAnalyzer
 from src.services.ingest import handle_incoming_message
 
 
@@ -62,3 +63,15 @@ def test_ingest_scans_an_attached_file(monkeypatch):
 
     response = asyncio.run(_call_ingest({"From": "+910000000001", "NumMedia": "1", "Media0": upload}))
     assert response == "⚠️ Likely a deepfake image (confidence 90%)"
+
+
+def test_short_harmless_chat_is_not_phishing_even_if_the_model_says_so() -> None:
+    analyzer = EmailAnalyzer()
+    analyzer._models_load_attempted = True
+    analyzer.phishing_model = lambda _: [{"label": "LABEL_1", "score": 0.99}]
+
+    def score(text: str) -> int:
+        return asyncio.run(analyzer.analyze_email("", "", text, []))["riskScore"]
+
+    assert score("See you at lunch tomorrow") < 30
+    assert score("You have won a prize, reply with your bank details") >= 60

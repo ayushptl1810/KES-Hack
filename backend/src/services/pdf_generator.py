@@ -12,9 +12,21 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# The built-in PDF fonts only cover Latin-1, and LLM text is full of these.
+_PLAIN = str.maketrans({
+    "\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-",
+    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u2022": "*", "\u2026": "...", "\u2192": "->", "\u2264": "<=", "\u2265": ">=",
+    "\u202f": " ",
+})
+
 
 class LuminaPDF(FPDF):
     """Custom PDF class with LUMINA branding."""
+
+    def normalize_text(self, text: str) -> str:
+        plain = text.translate(_PLAIN).encode("latin-1", "replace").decode("latin-1")
+        return super().normalize_text(plain)
 
     def header(self):
         self.set_font("Helvetica", "B", 22)
