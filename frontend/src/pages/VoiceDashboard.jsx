@@ -13,7 +13,7 @@ import {
   Radio,
   Zap,
 } from "lucide-react";
-import { apiFetch, eventsUrl } from "../config/api";
+import { apiFetch, subscribeEvents } from "../config/api";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
@@ -56,11 +56,7 @@ export default function VoiceDashboard() {
   }, []);
 
   useEffect(() => {
-    const eventSource = new EventSource(eventsUrl());
-
-    eventSource.onmessage = (event) => {
-      try {
-        const payload = JSON.parse(event.data);
+    const unsubscribe = subscribeEvents((payload) => {
         if (payload.type === "VOICE_CALL_TRANSCRIPT") {
           const data = payload.data;
           setLiveCalls((prev) => {
@@ -82,14 +78,7 @@ export default function VoiceDashboard() {
         } else if (payload.type === "VOICE_CALL_ENDED") {
           handleCallEnd(payload.data);
         }
-      } catch (err) {
-        console.error("SSE Parse Error:", err);
-      }
-    };
-
-    eventSource.onerror = (err) => {
-      console.error("SSE connection error:", err);
-    };
+    });
 
     // Fallback polling for environments like Hugging Face Spaces where SSE gets dropped/buffered
     const pollInterval = setInterval(() => {
@@ -145,7 +134,7 @@ export default function VoiceDashboard() {
     }, 5000);
 
     return () => {
-      eventSource.close();
+      unsubscribe();
       clearInterval(pollInterval);
       clearInterval(staleInterval);
     };

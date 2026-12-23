@@ -89,7 +89,7 @@ async def verify_google_credential(credential: str) -> dict:
 async def google_auth(request: GoogleAuthRequest):
     """Verify a Google ID token, save the user and return a session token."""
     claims = await verify_google_credential(request.credential)
-    email = claims["email"]
+    email = claims["email"].strip().lower()
     if not is_allowed(email):
         raise HTTPException(status_code=403, detail="This account is not allowed")
 
@@ -103,6 +103,8 @@ async def google_auth(request: GoogleAuthRequest):
                     "email": email,
                     "name": claims.get("name", email),
                     "auth_provider": "google",
+                    # A password set before ownership was proven must not outlive it.
+                    "password_hash": None,
                     "google_sub": claims.get("sub"),
                     "picture": claims.get("picture"),
                     "updated_at": now,
@@ -135,22 +137,28 @@ async def manual_login(request: ManualLoginRequest):
     - Hashes and stores password
     - auth_provider set to 'email'
     """
-    if not is_allowed(request.email):
+    email = request.email.strip().lower()
+    if not is_allowed(email):
         raise HTTPException(status_code=403, detail="This account is not allowed")
 
     try:
         users = await get_users()
 
-        existing = await users.find_one({"email": request.email})
+        existing = await users.find_one({"email": email})
         if existing:
             stored = existing.get("password_hash")
             if not stored or not verify_password(request.password, stored):
                 raise HTTPException(status_code=401, detail="Wrong email or password")
 
+        elif settings.ALLOWED_EMAILS:
+            # Typing an address does not prove you own it, so with an allow-list
+            # new accounts can only be created through Google sign-in.
+            raise HTTPException(status_code=403, detail="Sign in with Google to create this account")
+
         now = datetime.utcnow()
         user_data = {
-            "email": request.email,
-            "name": request.email.split("@")[0],  # Default name from email
+            "email": email,
+            "name": email.split("@")[0],  # Default name from email
             "auth_provider": "email",
             "password_hash": existing["password_hash"] if existing else hash_password(request.password),
             "updated_at": now,
@@ -158,7 +166,7 @@ async def manual_login(request: ManualLoginRequest):
 
         # Upsert: update if exists, insert if not
         await users.update_one(
-            {"email": request.email},
+            {"email": email},
             {
                 "$set": user_data,
                 "$setOnInsert": {"created_at": now}
@@ -167,17 +175,17 @@ async def manual_login(request: ManualLoginRequest):
         )
 
         # Get the user to return the ID
-        user = await users.find_one({"email": request.email})
+        user = await users.find_one({"email": email})
         user_id = str(user["_id"]) if user else None
 
-        logger.info(f"✅ Manual login successful for {request.email}")
+        logger.info(f"✅ Manual login successful for {email}")
         return AuthResponse(
             success=True,
             user_id=user_id,
-            message=f"User {request.email} authenticated successfully",
-            token=create_token(request.email),
-            email=request.email,
-            name=request.email.split("@")[0],
+            message=f"User {email} authenticated successfully",
+            token=create_token(email),
+            email=email,
+            name=email.split("@")[0],
         )
 
     except HTTPException:

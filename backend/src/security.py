@@ -50,9 +50,7 @@ def is_allowed(email: str) -> bool:
 
 def request_user(request: Request) -> str | None:
     header = request.headers.get("Authorization", "")
-    # EventSource cannot send headers, so the event stream takes ?token=
-    token = header.removeprefix("Bearer ") if header else request.query_params.get("token", "")
-    return read_token(token)
+    return read_token(header.removeprefix("Bearer "))
 
 
 def require_user(request: Request) -> str:

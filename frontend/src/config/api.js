@@ -20,5 +20,33 @@ export async function apiFetch(url, options = {}) {
   return res;
 }
 
-// EventSource cannot send headers, so the token goes in the query string.
-export const eventsUrl = () => `${API_BASE}/api/events?token=${encodeURIComponent(getToken() ?? "")}`;
+// Live call events. Read with fetch, not EventSource, so the token travels in a
+// header instead of the URL. Reconnects until the returned function is called.
+export function subscribeEvents(onEvent) {
+  const controller = new AbortController();
+
+  (async () => {
+    while (!controller.signal.aborted) {
+      try {
+        const res = await apiFetch(`${API_BASE}/api/events`, { signal: controller.signal });
+        if (!res.ok) throw new Error(`Event stream failed (${res.status})`);
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        let buffer = "";
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const messages = (buffer + value).split("\n\n");
+          buffer = messages.pop();
+          messages
+            .filter((message) => message.startsWith("data: "))
+            .forEach((message) => onEvent(JSON.parse(message.slice(6))));
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) console.error("Event stream:", err);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  })();
+
+  return () => controller.abort();
+}

@@ -33,6 +33,7 @@ def test_threat_list_is_hidden_but_counts_are_public():
     data = client.get("/api/threats").json()
     assert data["threats"] == []
     assert "stats" in data
+    assert set(client.get("/api/threats?search=login").json()) == {"threats", "stats"}
 
 
 def test_password_is_checked_and_token_works():
@@ -53,7 +54,18 @@ def test_allow_list_blocks_other_accounts(monkeypatch):
     monkeypatch.setattr(settings, "ALLOWED_EMAILS", "me@example.com")
 
     assert login("other@example.com", "x").status_code == 403
-    assert login("me@example.com", "x").status_code == 200
+    # Knowing an allowed address must not be enough to claim it.
+    assert login("me@example.com", "squatter").status_code == 403
+
+
+def test_email_case_does_not_create_a_second_account():
+    assert login("A@Example.com", "right").status_code == 200
+    assert login("a@example.com", "wrong").status_code == 401
+
+
+def test_token_in_the_url_is_not_accepted():
+    token = create_token("a@example.com")
+    assert client.get(f"/api/voice/history?token={token}").status_code == 401
 
 
 def test_unverified_google_login_is_refused(monkeypatch):
@@ -65,3 +77,14 @@ def test_simulator_and_upgrade_need_a_token():
     call = {"CallSid": "sim-x", "From": "+910000012345"}
     assert client.post("/webhooks/twilio/voice", headers={"X-Simulator": "1"}, data=call).status_code == 401
     assert client.post("/auth/upgrade-subscription", json={"payment_id": "x"}).status_code == 401
+
+
+def test_google_sign_in_removes_an_unproven_password(monkeypatch):
+    async def verified(credential):
+        return {"email": "Victim@example.com", "sub": "1"}
+
+    monkeypatch.setattr(auth, "verify_google_credential", verified)
+    assert login("victim@example.com", "squatter").status_code == 200
+
+    assert client.post("/auth/google", json={"credential": "x"}).status_code == 200
+    assert login("victim@example.com", "squatter").status_code == 401

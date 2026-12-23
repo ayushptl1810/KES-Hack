@@ -151,16 +151,16 @@ async def get_threats(
     - search: Search by URL
     """
     try:
-        data = threats_manager.get_threats(
+        # The extension popup shows counts without signing in. Anonymous callers get
+        # no filters either, or result totals would reveal which URLs were scanned.
+        if not request_user(request):
+            return {"threats": [], "stats": threats_manager.get_threats()["stats"]}
+        return threats_manager.get_threats(
             limit=limit,
             offset=offset,
             category=category,
             search=search
         )
-        # The extension popup shows counts without signing in; scanned URLs need a login.
-        if not request_user(request):
-            data = {**data, "threats": []}
-        return data
     except Exception as e:
         logger.error(f"Threats fetch error: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch threats")

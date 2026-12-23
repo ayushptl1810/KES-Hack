@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Mic, Paperclip, Phone, PhoneOff, Send } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import Sidebar from "../components/shared/Sidebar";
-import { apiFetch, eventsUrl } from "../config/api";
+import { apiFetch, subscribeEvents } from "../config/api";
 
 // Browser stand-in for Twilio: sends the same webhooks Twilio would and shows
 // (and reads aloud) the TwiML reply. The backend accepts these unsigned only for
@@ -98,14 +98,11 @@ export default function PhoneSimulator() {
   // Hear about a Kill Signal from the Voice page while the call is up.
   useEffect(() => {
     if (!live) return undefined;
-    const events = new EventSource(eventsUrl());
-    events.onmessage = (event) => {
-      const { type, data } = JSON.parse(event.data);
+    return subscribeEvents(({ type, data }) => {
       if (type === "VOICE_CALL_ENDED" && data.status === "killed" && data.call_sid === call.current?.sid) {
         cutOff();
       }
-    };
-    return () => events.close();
+    });
   }, [live]);
 
   const startCall = () =>
