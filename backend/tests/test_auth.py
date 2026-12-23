@@ -50,12 +50,14 @@ def test_tampered_and_expired_tokens_are_rejected():
     assert read_token("junk") is None
 
 
-def test_allow_list_blocks_other_accounts(monkeypatch):
+def test_allow_list_turns_off_passwords_and_revokes_tokens(monkeypatch):
+    token = login("other@example.com", "x").json()["token"]
     monkeypatch.setattr(settings, "ALLOWED_EMAILS", "me@example.com")
 
-    assert login("other@example.com", "x").status_code == 403
-    # Knowing an allowed address must not be enough to claim it.
     assert login("me@example.com", "squatter").status_code == 403
+    assert login("other@example.com", "x").status_code == 403
+    response = client.get("/api/voice/history", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
 
 
 def test_email_case_does_not_create_a_second_account():

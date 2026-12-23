@@ -50,7 +50,9 @@ def is_allowed(email: str) -> bool:
 
 def request_user(request: Request) -> str | None:
     header = request.headers.get("Authorization", "")
-    return read_token(header.removeprefix("Bearer "))
+    email = read_token(header.removeprefix("Bearer "))
+    # Re-checked on every request so removing someone from ALLOWED_EMAILS takes effect.
+    return email if email and is_allowed(email) else None
 
 
 def require_user(request: Request) -> str:

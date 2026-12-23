@@ -253,7 +253,7 @@ PHISHTANK_API_KEY=...
 # Sign-in
 MONGO_CONNECTION_STRING=mongodb+srv://...  # empty: accounts are kept in memory
 AUTH_SECRET=long_random_string  # empty: a restart signs everyone out
-ALLOWED_EMAILS=you@example.com  # set: only these, created via Google. empty: anyone can register
+ALLOWED_EMAILS=you@example.com  # set: only these, Google sign-in only. empty: anyone can register
 GOOGLE_CLIENT_ID=...            # same value as VITE_GOOGLE_CLIENT_ID
 
 # CORS (comma-separated origins)

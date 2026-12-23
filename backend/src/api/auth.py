@@ -138,50 +138,39 @@ async def manual_login(request: ManualLoginRequest):
     - auth_provider set to 'email'
     """
     email = request.email.strip().lower()
-    if not is_allowed(email):
-        raise HTTPException(status_code=403, detail="This account is not allowed")
+    # Typing an address does not prove you own it, so an allow-list means Google only.
+    if settings.ALLOWED_EMAILS:
+        raise HTTPException(status_code=403, detail="Password sign-in is off; use Google sign-in")
 
     try:
         users = await get_users()
-
-        existing = await users.find_one({"email": email})
-        if existing:
-            stored = existing.get("password_hash")
-            if not stored or not verify_password(request.password, stored):
-                raise HTTPException(status_code=401, detail="Wrong email or password")
-
-        elif settings.ALLOWED_EMAILS:
-            # Typing an address does not prove you own it, so with an allow-list
-            # new accounts can only be created through Google sign-in.
-            raise HTTPException(status_code=403, detail="Sign in with Google to create this account")
-
         now = datetime.utcnow()
-        user_data = {
-            "email": email,
-            "name": email.split("@")[0],  # Default name from email
-            "auth_provider": "email",
-            "password_hash": existing["password_hash"] if existing else hash_password(request.password),
-            "updated_at": now,
-        }
 
-        # Upsert: update if exists, insert if not
-        await users.update_one(
-            {"email": email},
-            {
-                "$set": user_data,
-                "$setOnInsert": {"created_at": now}
-            },
-            upsert=True
-        )
-
-        # Get the user to return the ID
         user = await users.find_one({"email": email})
-        user_id = str(user["_id"]) if user else None
+        if not user:
+            # First login registers. $setOnInsert never overwrites an account
+            # that appeared in the meantime.
+            await users.update_one(
+                {"email": email},
+                {"$setOnInsert": {
+                    "email": email,
+                    "name": email.split("@")[0],
+                    "auth_provider": "email",
+                    "password_hash": hash_password(request.password),
+                    "created_at": now,
+                }},
+                upsert=True,
+            )
+            user = await users.find_one({"email": email})
+
+        stored = user.get("password_hash")
+        if not stored or not verify_password(request.password, stored):
+            raise HTTPException(status_code=401, detail="Wrong email or password")
 
         logger.info(f"✅ Manual login successful for {email}")
         return AuthResponse(
             success=True,
-            user_id=user_id,
+            user_id=str(user["_id"]),
             message=f"User {email} authenticated successfully",
             token=create_token(email),
             email=email,
