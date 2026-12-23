@@ -71,7 +71,24 @@ export default function PhoneSimulator() {
   const [listening, setListening] = useState(false);
   const [error, setError] = useState(null);
 
-  useEffect(() => () => window.speechSynthesis?.cancel(), []);
+  const mic = useRef(null);
+  // Turn the mic off and throw away what it heard.
+  const dropMic = () => {
+    const recognition = mic.current;
+    if (!recognition) return;
+    mic.current = null;
+    recognition.onresult = recognition.onend = null;
+    recognition.abort();
+    setListening(false);
+  };
+
+  useEffect(
+    () => () => {
+      window.speechSynthesis?.cancel();
+      mic.current?.abort();
+    },
+    [],
+  );
 
   const run = async (task) => {
     setBusy(true);
@@ -89,6 +106,7 @@ export default function PhoneSimulator() {
   const callParams = () => ({ CallSid: call.current.sid, From: call.current.from });
 
   const cutOff = () => {
+    dropMic();
     window.speechSynthesis?.cancel();
     call.current = null;
     setLive(false);
@@ -126,13 +144,39 @@ export default function PhoneSimulator() {
     });
   };
 
+  // Click to start, click again to stop and send everything heard.
   const listen = () => {
+    if (mic.current) {
+      mic.current.done = true;
+      return mic.current.stop();
+    }
     window.speechSynthesis?.cancel();
     const recognition = new SpeechRecognition();
     recognition.lang = "en-IN";
-    recognition.onresult = (event) => sayWords(event.results[0][0].transcript);
-    recognition.onerror = (event) => setError(`Microphone: ${event.error}`);
-    recognition.onend = () => setListening(false);
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    let heard = "";
+    let earlier = "";
+    recognition.onresult = (event) => {
+      heard = [earlier, ...Array.from(event.results, (result) => result[0].transcript)].join(" ").trim();
+      setWords(heard);
+    };
+    recognition.onerror = (event) => {
+      if (event.error === "no-speech") return;
+      recognition.done = true;
+      setError(`Microphone: ${event.error}`);
+    };
+    recognition.onend = () => {
+      // The browser ends a session after a pause; only a click or a real error stops the mic.
+      if (!recognition.done) {
+        earlier = heard;
+        return recognition.start();
+      }
+      mic.current = null;
+      setListening(false);
+      sayWords(heard);
+    };
+    mic.current = recognition;
     setListening(true);
     recognition.start();
   };
@@ -140,6 +184,7 @@ export default function PhoneSimulator() {
   const hangUp = () =>
     run(async () => {
       window.speechSynthesis?.cancel();
+      dropMic();
       const { messages } = await webhook("voice/status", {
         ...callParams(),
         CallStatus: "completed",
@@ -209,8 +254,8 @@ export default function PhoneSimulator() {
                   </form>
                   <div className="flex gap-2">
                     {SpeechRecognition && (
-                      <button type="button" className={`${button} bg-white/10 flex-1`} onClick={listen} disabled={busy || listening}>
-                        <Mic size={16} /> {listening ? "Listening…" : "Speak"}
+                      <button type="button" className={`${button} bg-white/10 flex-1`} onClick={listen} disabled={busy && !listening}>
+                        <Mic size={16} /> {listening ? "Listening… click to send" : "Speak"}
                       </button>
                     )}
                     <button type="button" className={`${button} bg-red-600 flex-1`} onClick={hangUp} disabled={busy}>
