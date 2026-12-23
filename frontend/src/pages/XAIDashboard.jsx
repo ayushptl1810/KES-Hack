@@ -37,6 +37,7 @@ import {
   ResponsiveContainer,
   CartesianGrid,
 } from "recharts";
+import { apiFetch } from "../config/api";
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
 
@@ -261,10 +262,10 @@ export default function XAIDashboard() {
   async function fetchData() {
     try {
       const [profileRes, feedbackRes] = await Promise.all([
-        fetch(`${API_BASE}/api/xai/user-profile/${userId}`).then((r) =>
+        apiFetch(`${API_BASE}/api/xai/user-profile/${userId}`).then((r) =>
           r.ok ? r.json() : null,
         ),
-        fetch(`${API_BASE}/api/xai/feedback/stats`).then((r) =>
+        apiFetch(`${API_BASE}/api/xai/feedback/stats`).then((r) =>
           r.ok ? r.json() : null,
         ),
       ]);
@@ -284,7 +285,7 @@ export default function XAIDashboard() {
     setXaiResult(null);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/xai/explain`, {
+      const res = await apiFetch(`${API_BASE}/api/xai/explain`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: testUrl, url: testUrl, user_id: userId }),

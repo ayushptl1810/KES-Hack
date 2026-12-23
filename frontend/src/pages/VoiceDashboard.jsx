@@ -13,6 +13,7 @@ import {
   Radio,
   Zap,
 } from "lucide-react";
+import { apiFetch, eventsUrl } from "../config/api";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
@@ -33,9 +34,18 @@ export default function VoiceDashboard() {
     setLiveCalls((prev) => prev.filter((c) => c.call_sid !== summary.call_sid));
   };
 
+  const killCall = async (callSid) => {
+    try {
+      const res = await apiFetch(`${API_BASE}/api/voice/kill/${callSid}`, { method: "POST" });
+      if (res.ok) handleCallEnd(await res.json());
+    } catch (err) {
+      console.error("Failed to kill call:", err);
+    }
+  };
+
   useEffect(() => {
     // Fetch initial history
-    fetch(`${API_BASE}/api/voice/history`)
+    apiFetch(`${API_BASE}/api/voice/history`)
       .then((res) => res.json())
       .then((data) => {
         if (Array.isArray(data)) {
@@ -46,7 +56,7 @@ export default function VoiceDashboard() {
   }, []);
 
   useEffect(() => {
-    const eventSource = new EventSource(`${API_BASE}/api/events`);
+    const eventSource = new EventSource(eventsUrl());
 
     eventSource.onmessage = (event) => {
       try {
@@ -83,7 +93,7 @@ export default function VoiceDashboard() {
 
     // Fallback polling for environments like Hugging Face Spaces where SSE gets dropped/buffered
     const pollInterval = setInterval(() => {
-      fetch(`${API_BASE}/api/voice/live`)
+      apiFetch(`${API_BASE}/api/voice/live`)
         .then((res) => res.json())
         .then((data) => {
           if (Array.isArray(data)) {
@@ -336,11 +346,16 @@ export default function VoiceDashboard() {
                             </div>
                           </div>
 
-                          <div className="absolute top-8 right-8">
-                            <button className="px-6 py-3 bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase rounded-2xl shadow-xl shadow-red-600/30 transition-all active:scale-95">
-                              Kill Signal
-                            </button>
-                          </div>
+                          {call.call_sid.startsWith("sim-") && (
+                            <div className="flex justify-end">
+                              <button
+                                onClick={() => killCall(call.call_sid)}
+                                className="px-6 py-3 bg-red-600 hover:bg-red-500 text-white text-xs font-black uppercase rounded-2xl shadow-xl shadow-red-600/30 transition-all active:scale-95"
+                              >
+                                Kill Signal
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

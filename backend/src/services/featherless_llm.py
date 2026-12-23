@@ -38,7 +38,7 @@ def _get_backup_api_key() -> str:
 def _get_model() -> str:
     """Return the configured model, falling back to legacy Featherless model."""
     from ..config import settings
-    return (settings.GROQ_MODEL or settings.FEATHERLESS_MODEL or "llama-3.1-8b-instant").strip()
+    return (settings.GROQ_MODEL or settings.FEATHERLESS_MODEL or "openai/gpt-oss-20b").strip()
 
 
 async def validate_model() -> bool:
@@ -180,7 +180,7 @@ async def _make_groq_request(
     model: str,
     messages: list,
     temperature: float = 0.1,
-    max_tokens: int = 500,
+    max_tokens: int = 1500,  # reasoning models spend part of this before the JSON
 ) -> Optional[Dict[str, Any]]:
     """Make a single request to Groq API. Returns parsed JSON response or None."""
     import aiohttp

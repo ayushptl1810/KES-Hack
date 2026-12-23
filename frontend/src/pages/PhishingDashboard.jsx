@@ -38,6 +38,7 @@ import {
   Server,
   Code2,
 } from "lucide-react";
+import { apiFetch } from "../config/api";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
@@ -147,7 +148,7 @@ export default function PhishingDashboard() {
       if (filter !== "all") params.append("category", filter);
       if (search) params.append("search", search);
 
-      const res = await fetch(`${API_BASE}/api/threats?${params}`);
+      const res = await apiFetch(`${API_BASE}/api/threats?${params}`);
       if (!res.ok) throw new Error("API Connection Failed");
 
       const data = await res.json();
@@ -168,7 +169,7 @@ export default function PhishingDashboard() {
     setTestResult(null);
 
     try {
-      const res = await fetch(`${API_BASE}/api/analyze-url`, {
+      const res = await apiFetch(`${API_BASE}/api/analyze-url`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: testUrl }),

@@ -47,11 +47,5 @@
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["warning.html", "deepfake_result.html", "prompt_guard_warning.html"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }

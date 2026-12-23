@@ -25,7 +25,7 @@ def analyze_transcript(text: str) -> dict:
     reasons = []
 
     for pattern, score, reason in SCAM_PATTERNS:
-        if re.search(pattern, text_lower):
+        if re.search(rf"\b(?:{pattern})\b", text_lower):
             risk_score += score
             reasons.append(reason)
 

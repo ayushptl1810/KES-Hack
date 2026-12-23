@@ -25,6 +25,7 @@ import Sidebar from "../components/shared/Sidebar";
 import MetricCard from "../components/dashboard/MetricCard";
 import RiskGauge from "../components/dashboard/RiskGauge";
 import EmailAnalysisCard from "../components/email/EmailAnalysisCard";
+import { apiFetch } from "../config/api";
 
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 
@@ -58,10 +59,10 @@ export default function EmailDashboard() {
   async function fetchData() {
     try {
       const [profileRes, emailsRes] = await Promise.all([
-        fetch(`${API_BASE}/api/email/user-profile/${userId}`).then((r) =>
+        apiFetch(`${API_BASE}/api/email/user-profile/${userId}`).then((r) =>
           r.ok ? r.json() : null,
         ),
-        fetch(`${API_BASE}/api/email/recent-emails`).then((r) =>
+        apiFetch(`${API_BASE}/api/email/recent-emails`).then((r) =>
           r.ok ? r.json() : null,
         ),
       ]);
@@ -81,7 +82,7 @@ export default function EmailDashboard() {
     setAnalysisResult(null);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/analyze-email`, {
+      const res = await apiFetch(`${API_BASE}/api/analyze-email`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -10,6 +10,7 @@ import {
   LogOut,
   CreditCard,
   Clapperboard,
+  Smartphone,
 } from "lucide-react";
 
 export default function Sidebar({ user, onLogout }) {
@@ -19,6 +20,7 @@ export default function Sidebar({ user, onLogout }) {
     { label: "Overview", icon: LayoutDashboard, to: "/dashboard" },
     { label: "Phishing", icon: Globe, to: "/dashboard/phishing" },
     { label: "Voice", icon: Mic2, to: "/dashboard/voice" },
+    { label: "Phone Simulator", icon: Smartphone, to: "/dashboard/simulator" },
     { label: "Email", icon: Mail, to: "/dashboard/email" },
     { label: "Deepfake", icon: Clapperboard, to: "/dashboard/deepfake" },
     { label: "XAI", icon: Microscope, to: "/dashboard/xai" },

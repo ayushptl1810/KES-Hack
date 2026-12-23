@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     # Groq LLM Settings (OpenAI-compatible API)
     GROQ_API_KEY: str = ""
     GROQ_BACKUP_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.1-8b-instant"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
 
     # Legacy aliases — kept so existing env vars still work
     FEATHERLESS_API_KEY: str = ""
@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     TWILIO_WHATSAPP_NUMBER: str | None = None
     ALERT_RECIPIENT_NUMBER: str | None = None
     TWILIO_VALIDATE_SIGNATURES: bool = True
+    # Browser stand-in for Twilio (/dashboard/simulator). Fake numbers only, sends nothing.
+    ENABLE_PHONE_SIMULATOR: bool = True
+
+    # Sign-in. AUTH_SECRET keeps sessions across restarts. ALLOWED_EMAILS
+    # (comma-separated) limits who can sign in; empty lets anyone register.
+    AUTH_SECRET: str = ""
+    ALLOWED_EMAILS: str = ""
+    GOOGLE_CLIENT_ID: str = ""
 
     # PhishTank Settings
     PHISHTANK_API_KEY: str | None = None

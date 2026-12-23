@@ -363,6 +363,15 @@ class DeepfakeDetector:
             # Read image
             frame = cv2.imread(image_path)
             if frame is None:
+                # OpenCV builds often lack AVIF; Pillow reads it.
+                try:
+                    from PIL import Image
+
+                    with Image.open(image_path) as image:
+                        frame = cv2.cvtColor(np.array(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+                except OSError as e:
+                    logger.warning(f"Could not decode image: {e}")
+            if frame is None:
                 return {
                     "is_deepfake": None,
                     "confidence": 0.0,

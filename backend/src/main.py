@@ -7,10 +7,13 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from .config import settings
+from .security import request_user, require_user
 from .api import webhooks, phishing, xai, prompt_injection, mitigation
 from .services.deepfake_detection import detector
 from .services.deepfake_reasoning_engine import analyze_with_reasoning
 from .services.event_hub import event_hub
+from .services.email_analyzer import get_email_analyzer
+from .services.xai_engine import xai_engine
 from fastapi.responses import StreamingResponse
 import asyncio
 
@@ -71,6 +74,19 @@ async def startup_validate_llm():
 
 
 @app.on_event("startup")
+async def startup_warm_models():
+    """Load the text models in the background so the first request is not slow."""
+
+    async def warm() -> None:
+        analyzer = get_email_analyzer()
+        await analyzer._ensure_models_loaded()
+        if analyzer.phishing_model:
+            await asyncio.to_thread(xai_engine.initialize, analyzer.phishing_model)
+
+    app.state.warmup = asyncio.create_task(warm())
+
+
+@app.on_event("startup")
 async def startup_log_routes():
     """Log all registered routes for debugging webhook issues."""
     for route in app.routes:
@@ -96,7 +112,7 @@ app.include_router(prompt_injection.router, prefix="/api", tags=["prompt_injecti
 app.include_router(mitigation.router, prefix="/api", tags=["mitigation"])
 
 # Routes - SSE Event Stream
-@app.get("/api/events", tags=["Events"])
+@app.get("/api/events", tags=["Events"], dependencies=[Depends(require_user)])
 async def sse_events():
     """Server-Sent Events stream for real-time voice call updates."""
     return StreamingResponse(
@@ -109,9 +125,9 @@ async def sse_events():
     )
 
 from .services.voice_history_manager import voice_history_manager
-from .api.webhooks import get_active_calls
+from .api.webhooks import get_active_calls, kill_call
 
-@app.get("/api/voice/history", tags=["Voice"])
+@app.get("/api/voice/history", tags=["Voice"], dependencies=[Depends(require_user)])
 async def get_voice_history():
     """Get recent voice call history."""
     try:
@@ -120,7 +136,7 @@ async def get_voice_history():
         logger.error(f"Error fetching voice history: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch voice history")
 
-@app.get("/api/voice/live", tags=["Voice"])
+@app.get("/api/voice/live", tags=["Voice"], dependencies=[Depends(require_user)])
 async def get_live_voice_calls():
     """Get currently active voice calls with their latest transcripts."""
     try:
@@ -128,6 +144,15 @@ async def get_live_voice_calls():
     except Exception as e:
         logger.error(f"Error fetching live calls: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch live calls")
+
+@app.post("/api/voice/kill/{call_sid}", tags=["Voice"], dependencies=[Depends(require_user)])
+async def kill_voice_call(call_sid: str) -> dict:
+    """Hang up a live simulated call from the Voice Intercept dashboard."""
+    summary = kill_call(call_sid)
+    if summary is None:
+        raise HTTPException(status_code=404, detail="No live simulated call with that ID")
+    return summary
+
 
 # Routes - Authentication
 from .api import auth

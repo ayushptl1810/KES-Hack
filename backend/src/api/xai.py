@@ -11,10 +11,11 @@ Endpoints:
 """
 
 import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List
 
+from ..security import require_user
 from ..services.xai_engine import xai_engine
 from ..services.fusion_engine import fuse_scores
 from ..services.user_profile import user_profile_manager
@@ -105,6 +106,7 @@ async def explain_text(request: ExplainRequest):
         # Ensure XAI engine is initialized
         if not xai_engine._initialized:
             analyzer = get_email_analyzer()
+            await analyzer._ensure_models_loaded()
             if analyzer.phishing_model:
                 xai_engine.initialize(analyzer.phishing_model)
 
@@ -127,7 +129,9 @@ async def explain_text(request: ExplainRequest):
         elif model_label == "LABEL_0":
             model_score = (1 - model_score_raw) * 100
         else:
-            model_score = 0.0
+            # LABEL_2/3 are the model's URL classes; it gives every URL the same
+            # answer, so the rule-based score stands alone for those.
+            model_score = rule_score
 
         # 4. User history boost
         user_boost = 0.0
@@ -202,7 +206,7 @@ async def explain_text(request: ExplainRequest):
         raise HTTPException(status_code=500, detail="XAI analysis failed")
 
 
-@router.get("/xai/user-profile/{user_id}", tags=["XAI"])
+@router.get("/xai/user-profile/{user_id}", tags=["XAI"], dependencies=[Depends(require_user)])
 async def get_user_profile(user_id: str):
     """
     Get user vulnerability score, scan history summary, and prediction trend.
@@ -240,7 +244,7 @@ async def submit_feedback(request: FeedbackRequest):
         raise HTTPException(status_code=500, detail="Failed to store feedback")
 
 
-@router.get("/xai/feedback/stats", tags=["XAI"])
+@router.get("/xai/feedback/stats", tags=["XAI"], dependencies=[Depends(require_user)])
 async def get_feedback_stats():
     """
     Get global feedback statistics: FP/FN rates, total feedback count, recent entries.

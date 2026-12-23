@@ -11,7 +11,7 @@ import logging
 import io
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -19,6 +19,7 @@ import aiohttp
 import asyncio
 
 from ..config import settings
+from ..security import require_user
 from ..services.threats_manager import threats_manager
 from ..services.voice_history_manager import voice_history_manager
 from ..services.user_profile import user_profile_manager
@@ -254,7 +255,7 @@ async def _call_llm_with_key(api_key: str, model: str, aggregated: Dict[str, Any
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.2,
-        "max_tokens": 1500,
+        "max_tokens": 3000,
         "response_format": {"type": "json_object"},
     }
 
@@ -318,7 +319,7 @@ async def _call_llm(aggregated: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Call Groq LLM to generate mitigation report. Tries primary key, then backup."""
     primary_key = (settings.GROQ_API_KEY or settings.FEATHERLESS_API_KEY or "").strip()
     backup_key = (settings.GROQ_BACKUP_API_KEY or "").strip()
-    model = (settings.GROQ_MODEL or settings.FEATHERLESS_MODEL or "llama-3.1-8b-instant").strip()
+    model = (settings.GROQ_MODEL or settings.FEATHERLESS_MODEL or "openai/gpt-oss-20b").strip()
 
     if not primary_key and not backup_key:
         logger.warning("[Mitigation] No GROQ_API_KEY — using fallback report")
@@ -342,7 +343,7 @@ async def _call_llm(aggregated: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 # ── Endpoints ──
 
-@router.post("/mitigation/report", response_model=MitigationReportResponse, tags=["Mitigation"])
+@router.post("/mitigation/report", response_model=MitigationReportResponse, tags=["Mitigation"], dependencies=[Depends(require_user)])
 async def generate_mitigation_report(request: MitigationReportRequest):
     """
     Aggregate all threat data and generate an LLM-powered mitigation report.
@@ -371,7 +372,7 @@ async def generate_mitigation_report(request: MitigationReportRequest):
         raise HTTPException(status_code=500, detail="Failed to generate mitigation report")
 
 
-@router.post("/mitigation/pdf", tags=["Mitigation"])
+@router.post("/mitigation/pdf", tags=["Mitigation"], dependencies=[Depends(require_user)])
 async def generate_pdf(request: PDFReportRequest):
     """Generate and download a PDF mitigation report."""
     try:

@@ -1,11 +1,14 @@
 import logging
 from datetime import datetime
-from fastapi import APIRouter, HTTPException
+import aiohttp
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 import motor.motor_asyncio
 from bson.objectid import ObjectId
 import bcrypt
 from ..config import settings
+from ..security import create_token, is_allowed, require_user
+from ..services.memory_users import MemoryUsers
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -20,23 +23,24 @@ async def get_db():
     global _mongo_client, _db
 
     if _db is None:
-        if not settings.MONGO_CONNECTION_STRING:
-            raise HTTPException(
-                status_code=500,
-                detail="MongoDB connection string not configured"
-            )
         _mongo_client = motor.motor_asyncio.AsyncIOMotorClient(settings.MONGO_CONNECTION_STRING)
         _db = _mongo_client["kes_db"]  # Specify database name
 
     return _db
 
 
+_memory_users = MemoryUsers()
+
+
+async def get_users():
+    if not settings.MONGO_CONNECTION_STRING:
+        return _memory_users
+    return (await get_db())["users"]
+
+
 # Pydantic models
 class GoogleAuthRequest(BaseModel):
-    email: str
-    name: str
-    picture: str | None = None
-    sub: str  # Google user ID
+    credential: str  # ID token from Google Sign-In
 
 
 class ManualLoginRequest(BaseModel):
@@ -48,6 +52,10 @@ class AuthResponse(BaseModel):
     success: bool
     user_id: str | None = None
     message: str
+    token: str | None = None
+    email: str | None = None
+    name: str | None = None
+    picture: str | None = None
 
 
 def hash_password(password: str) -> str:
@@ -61,56 +69,61 @@ def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode(), hashed.encode())
 
 
+async def verify_google_credential(credential: str) -> dict:
+    """Have Google check the ID token, then check it was issued for this app."""
+    if not settings.GOOGLE_CLIENT_ID:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured on the server")
+    async with aiohttp.ClientSession() as session:
+        async with session.get(
+            "https://oauth2.googleapis.com/tokeninfo",
+            params={"id_token": credential},
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as response:
+            claims = await response.json() if response.status == 200 else {}
+    if claims.get("aud") != settings.GOOGLE_CLIENT_ID or str(claims.get("email_verified")) != "true":
+        raise HTTPException(status_code=401, detail="Google sign-in could not be verified")
+    return claims
+
+
 @router.post("/google", response_model=AuthResponse)
 async def google_auth(request: GoogleAuthRequest):
-    """
-    Save or update user from Google OAuth login.
+    """Verify a Google ID token, save the user and return a session token."""
+    claims = await verify_google_credential(request.credential)
+    email = claims["email"]
+    if not is_allowed(email):
+        raise HTTPException(status_code=403, detail="This account is not allowed")
 
-    - Upserts user by email
-    - Stores Google-provided data (name, picture, sub)
-    - No password stored for Google users
-    """
     try:
-        db = await get_db()
-        users = db["users"]
-
+        users = await get_users()
         now = datetime.utcnow()
-        user_data = {
-            "email": request.email,
-            "name": request.name,
-            "auth_provider": "google",
-            "google_sub": request.sub,
-            "picture": request.picture,
-            "updated_at": now,
-        }
-
-        # Upsert: update if exists, insert if not
         await users.update_one(
-            {"email": request.email},
+            {"email": email},
             {
-                "$set": user_data,
-                "$setOnInsert": {"created_at": now}
+                "$set": {
+                    "email": email,
+                    "name": claims.get("name", email),
+                    "auth_provider": "google",
+                    "google_sub": claims.get("sub"),
+                    "picture": claims.get("picture"),
+                    "updated_at": now,
+                },
+                "$setOnInsert": {"created_at": now},
             },
-            upsert=True
+            upsert=True,
         )
-
-        # Get the user to return the ID
-        user = await users.find_one({"email": request.email})
-        user_id = str(user["_id"]) if user else None
-
-        logger.info(f"✅ Google auth successful for {request.email}")
+        user = await users.find_one({"email": email})
         return AuthResponse(
             success=True,
-            user_id=user_id,
-            message=f"User {request.email} authenticated successfully"
+            user_id=str(user["_id"]),
+            message="Signed in",
+            token=create_token(email),
+            email=email,
+            name=claims.get("name", email),
+            picture=claims.get("picture"),
         )
-
     except Exception as e:
         logger.error(f"❌ Google auth failed: {e}")
-        raise HTTPException(
-            status_code=500,
-            detail="Google authentication failed"
-        )
+        raise HTTPException(status_code=500, detail="Google authentication failed")
 
 
 @router.post("/login", response_model=AuthResponse)
@@ -122,19 +135,24 @@ async def manual_login(request: ManualLoginRequest):
     - Hashes and stores password
     - auth_provider set to 'email'
     """
-    try:
-        db = await get_db()
-        users = db["users"]
+    if not is_allowed(request.email):
+        raise HTTPException(status_code=403, detail="This account is not allowed")
 
-        # Hash the password
-        password_hash = hash_password(request.password)
+    try:
+        users = await get_users()
+
+        existing = await users.find_one({"email": request.email})
+        if existing:
+            stored = existing.get("password_hash")
+            if not stored or not verify_password(request.password, stored):
+                raise HTTPException(status_code=401, detail="Wrong email or password")
 
         now = datetime.utcnow()
         user_data = {
             "email": request.email,
             "name": request.email.split("@")[0],  # Default name from email
             "auth_provider": "email",
-            "password_hash": password_hash,
+            "password_hash": existing["password_hash"] if existing else hash_password(request.password),
             "updated_at": now,
         }
 
@@ -156,9 +174,14 @@ async def manual_login(request: ManualLoginRequest):
         return AuthResponse(
             success=True,
             user_id=user_id,
-            message=f"User {request.email} authenticated successfully"
+            message=f"User {request.email} authenticated successfully",
+            token=create_token(request.email),
+            email=request.email,
+            name=request.email.split("@")[0],
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"❌ Manual login failed: {e}")
         raise HTTPException(
@@ -168,7 +191,6 @@ async def manual_login(request: ManualLoginRequest):
 
 
 class UpgradeSubscriptionRequest(BaseModel):
-    email: str
     payment_id: str
 
 
@@ -179,19 +201,18 @@ class UpgradeSubscriptionResponse(BaseModel):
 
 
 @router.post("/upgrade-subscription", response_model=UpgradeSubscriptionResponse)
-async def upgrade_subscription(request: UpgradeSubscriptionRequest):
+async def upgrade_subscription(request: UpgradeSubscriptionRequest, email: str = Depends(require_user)):
     """
     Upgrade user subscription to premium after successful payment.
 
     Updates user's subscription_status from 'free' to 'paid'.
     """
     try:
-        db = await get_db()
-        users = db["users"]
+        users = await get_users()
 
         # Update user subscription status
         result = await users.find_one_and_update(
-            {"email": request.email},
+            {"email": email},
             {
                 "$set": {
                     "subscription_status": "paid",
@@ -205,13 +226,13 @@ async def upgrade_subscription(request: UpgradeSubscriptionRequest):
         if not result:
             raise HTTPException(
                 status_code=404,
-                detail=f"User {request.email} not found"
+                detail=f"User {email} not found"
             )
 
-        logger.info(f"✅ Subscription upgraded for {request.email} (Payment ID: {request.payment_id})")
+        logger.info(f"✅ Subscription upgraded for {email} (Payment ID: {request.payment_id})")
         return UpgradeSubscriptionResponse(
             success=True,
-            message=f"Subscription upgraded successfully for {request.email}",
+            message=f"Subscription upgraded successfully for {email}",
             subscription_status="paid"
         )
 
@@ -228,11 +249,12 @@ async def upgrade_subscription(request: UpgradeSubscriptionRequest):
 @router.get("/health")
 async def auth_health():
     """Health check for auth service."""
+    if not settings.MONGO_CONNECTION_STRING:
+        return {"status": "ok", "database": "memory"}
     try:
         db = await get_db()
-        # Try to ping MongoDB
         await db.command("ping")
         return {"status": "ok", "database": "connected"}
     except Exception as e:
         logger.warning(f"⚠️  Auth health check failed: {e}")
-        return {"status": "error", "database": "disconnected", "error": str(e)}
+        return {"status": "error", "database": "disconnected"}

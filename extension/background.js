@@ -283,6 +283,10 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
     }
 
     const analysisData = await analysisResponse.json();
+    // The backend answers 200 with `error` set when it cannot read the file.
+    if (analysisData.error) {
+      throw new Error(analysisData.error);
+    }
     const analysisTime = Date.now() - startTime;
 
     // Normalize verdict

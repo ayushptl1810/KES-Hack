@@ -47,7 +47,7 @@ The platform consists of three tightly integrated components:
 - **Video**: Frame-sampled analysis using `prithivMLmods/Deep-Fake-Detector-v2-Model` with robust scoring (mean + median blend, outlier resistance)
 - **Image**: Single-frame classification with face detection fallback
 - Adaptive sigmoid-based confidence mapping with signal quality multipliers
-- LLM-powered reasoning via Featherless.ai (non-decision, explanation only)
+- LLM-powered reasoning via Groq (non-decision, explanation only)
 
 ### 📞 Voice Scam Interception
 - Real-time Twilio webhook integration for live call monitoring
@@ -55,6 +55,7 @@ The platform consists of three tightly integrated components:
 - Server-Sent Events (SSE) stream for live dashboard updates
 - Automatic WhatsApp alert dispatch on high-risk calls
 - Full call history with cumulative risk scoring
+- No Twilio account? `/dashboard/simulator` runs the call, SMS and WhatsApp flows in the browser. It uses the same webhooks with fake numbers and sends nothing. It also scans attached photos, audio and video, and the Voice page's Kill Signal hangs up its calls (`ENABLE_PHONE_SIMULATOR=false` turns it off)
 
 ### 🧠 Explainable AI (XAI)
 - SHAP token-level attribution using DistilBERT phishing detection model
@@ -107,7 +108,7 @@ FastAPI application
     ├── prompt_injection_analyzer.py — Regex pattern engine
     ├── xai_engine.py               — SHAP explainer wrapper
     ├── fusion_engine.py            — Multi-signal score fusion
-    ├── featherless_llm.py          — LLM reasoning (Featherless.ai)
+    ├── featherless_llm.py          — LLM reasoning (Groq)
     ├── voice_analyzer.py           — Call transcript risk scoring
     ├── event_hub.py                — SSE broadcast manager
     ├── threats_manager.py          — File-based threat persistence
@@ -188,7 +189,7 @@ Manifest V3 extension — **PhishGuard**.
 | `prithivMLmods/Deep-Fake-Detector-v2-Model` | HuggingFace | Image/video frame classification |
 | `Wvolf/ViT_Deepfake_Detection` | HuggingFace | Fallback video model |
 | SHAP + DistilBERT | Local | Token-level explainability |
-| Featherless.ai LLM | API | Reasoning & mitigation reports |
+| Groq LLM | API | Reasoning & mitigation reports |
 
 ---
 
@@ -200,7 +201,7 @@ Manifest V3 extension — **PhishGuard**.
 - Node.js 18+
 - MongoDB (optional — for user auth)
 - Twilio account (optional — for voice interception)
-- Featherless.ai API key (optional — for LLM features)
+- Groq API key (optional — for LLM features)
 
 ### Backend
 
@@ -235,8 +236,8 @@ npm run dev
 
 ```env
 # Backend LLM
-FEATHERLESS_API_KEY=your_key
-FEATHERLESS_MODEL=meta-llama/Meta-Llama-3.1-8B-Instruct
+GROQ_API_KEY=your_key
+GROQ_MODEL=openai/gpt-oss-20b
 
 # Twilio (voice interception)
 TWILIO_ACCOUNT_SID=...
@@ -249,8 +250,11 @@ TWILIO_VALIDATE_SIGNATURES=true
 # PhishTank
 PHISHTANK_API_KEY=...
 
-# MongoDB (user auth)
-MONGO_CONNECTION_STRING=mongodb+srv://...
+# Sign-in
+MONGO_CONNECTION_STRING=mongodb+srv://...  # empty: accounts are kept in memory
+AUTH_SECRET=long_random_string  # empty: a restart signs everyone out
+ALLOWED_EMAILS=you@example.com  # empty: anyone can register and see the dashboards
+GOOGLE_CLIENT_ID=...            # same value as VITE_GOOGLE_CLIENT_ID
 
 # CORS (comma-separated origins)
 CORS_ORIGINS=https://yourfrontend.vercel.app,chrome-extension://*
@@ -260,7 +264,6 @@ CORS_ORIGINS=https://yourfrontend.vercel.app,chrome-extension://*
 # Frontend (.env)
 VITE_API_URL=https://your-backend.hf.space
 VITE_GOOGLE_CLIENT_ID=...
-VITE_RAZORPAY_ID=rzp_live_...
 ```
 
 ---

@@ -40,6 +40,7 @@ const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:7860";
 import Sidebar from "../components/shared/Sidebar";
 import MetricCard from "../components/dashboard/MetricCard";
 import StatusRow from "../components/mitigation/StatusRow";
+import { apiFetch } from "../config/api";
 
 /* ─── Risk Gauge ──────────────────────────────────────── */
 function RiskGauge({ score }) {
@@ -140,13 +141,13 @@ export default function Mitigation() {
   async function fetchData() {
     try {
       const [threatsRes, voiceRes, feedbackRes] = await Promise.all([
-        fetch(`${API_BASE}/api/threats?limit=1`)
+        apiFetch(`${API_BASE}/api/threats?limit=1`)
           .then((r) => r.json())
           .catch(() => null),
-        fetch(`${API_BASE}/api/voice/history`)
+        apiFetch(`${API_BASE}/api/voice/history`)
           .then((r) => r.json())
           .catch(() => []),
-        fetch(`${API_BASE}/api/xai/feedback/stats`)
+        apiFetch(`${API_BASE}/api/xai/feedback/stats`)
           .then((r) => r.json())
           .catch(() => null),
       ]);
@@ -171,7 +172,7 @@ export default function Mitigation() {
     setGenerating(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/mitigation/report`, {
+      const res = await apiFetch(`${API_BASE}/api/mitigation/report`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ user_id: "browser_default" }),
@@ -189,7 +190,7 @@ export default function Mitigation() {
     if (!report) return;
     setDownloading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/mitigation/pdf`, {
+      const res = await apiFetch(`${API_BASE}/api/mitigation/pdf`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
