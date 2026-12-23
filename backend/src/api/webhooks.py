@@ -1,23 +1,44 @@
 import logging
-import asyncio
 
 from fastapi import APIRouter, Request, Response, HTTPException
 from twilio.request_validator import RequestValidator
 from twilio.twiml.messaging_response import MessagingResponse
-from twilio.twiml.voice_response import VoiceResponse, Gather
+from twilio.twiml.voice_response import VoiceResponse
 from ..config import settings
 from ..services.ingest import handle_incoming_message
-from ..services.voice_analyzer import analyze_transcript
 from ..services.event_hub import event_hub
 from ..services.voice_history_manager import voice_history_manager
-from ..services.twilio_client import send_whatsapp_alert
+from ..services.voice_analyzer import analyze_transcript
+from ..services.twilio_client import send_async_verdict_reply
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# Track cumulative risk for active calls
-# call_sid -> { "reasons": set(), "max_risk": 0, "start_time": float }
-call_state = {}
+# ── Per-call accumulator: tracks risk across speech chunks ──
+_call_state: dict[str, dict] = {}
+_live_calls: dict[str, dict] = {}
+
+def get_active_calls():
+    """Returns a list of all currently active call payloads."""
+    return list(_live_calls.values())
+
+
+def _accumulate_analysis(call_sid: str, analysis: dict):
+    """Accumulate threat indicators across multiple speech chunks for a call."""
+    if call_sid not in _call_state:
+        _call_state[call_sid] = {"max_risk": 0, "all_indicators": set(), "transcripts": []}
+    state = _call_state[call_sid]
+    state["max_risk"] = max(state["max_risk"], analysis.get("risk_score", 0))
+    for reason in analysis.get("reasons", []):
+        state["all_indicators"].add(reason)
+
+
+def _pop_call_state(call_sid: str) -> dict:
+    """Retrieve and remove accumulated state for a finished call."""
+    state = _call_state.pop(call_sid, None)
+    if not state:
+        return {"max_risk": 0, "all_indicators": []}
+    return {"max_risk": state["max_risk"], "all_indicators": sorted(state["all_indicators"])}
 
 
 def _form_data_to_payload(form_data):
@@ -70,137 +91,123 @@ async def twilio_whatsapp_webhook(request: Request):
 async def twilio_sms_webhook(request: Request):
     return await _handle_twilio_webhook(request, channel="sms")
 
+
 @router.post("/twilio/voice")
 async def twilio_voice_webhook(request: Request):
-    """
-    Initial call handler. Greets the caller and starts listening.
-    """
-    form_data = await request.form()
-    _validate_twilio_signature(request, form_data)
-    
-    vr = VoiceResponse()
-    vr.say("Welcome to PhishGuard secure call monitoring. This call is being analyzed for safety.")
-    
-    # Initialize state for this new call
-    call_sid = form_data.get('CallSid', 'unknown')
-    if call_sid not in call_state:
-        call_state[call_sid] = {
-            "reasons": set(),
-            "max_risk": 0,
-            "from": form_data.get('From', 'unknown'),
-            "alert_sent": False
-        }
-    
-    gather = Gather(
-        input='speech',
-        action='/webhooks/twilio/voice/handle_speech',
-        speech_timeout='3'
-    )
-    vr.append(gather)
-    
-    # If no speech detected, loop back
-    vr.redirect('/webhooks/twilio/voice')
-    
-    return Response(content=str(vr), media_type="application/xml")
+    """Handle incoming Twilio voice calls. Returns TwiML to record/gather speech."""
+    try:
+        form_data = await request.form()
+        _validate_twilio_signature(request, form_data)
 
-@router.post("/twilio/voice/handle_speech")
-async def handle_voice_speech(request: Request):
-    """
-    Processes the transcript from Twilio Gather.
-    """
-    form_data = await request.form()
-    transcript = form_data.get('SpeechResult', '')
-    call_sid = form_data.get('CallSid', 'unknown')
-    from_number = form_data.get('From', 'unknown')
-    
-    if transcript:
-        logger.info(f"Call {call_sid} Transcript: {transcript}")
-        analysis = analyze_transcript(transcript)
-        
-        # Update cumulative state
-        cumulative_risk = 0
-        cumulative_indicators = []
-        if call_sid in call_state:
-            state = call_state[call_sid]
-            # Ensure "reasons" exists and is a set
-            if "reasons" not in state or not isinstance(state["reasons"], set):
-                state["reasons"] = set()
-            
-            new_reasons = analysis.get("reasons", [])
-            state["reasons"].update(new_reasons)
-            state["max_risk"] = max(state.get("max_risk", 0), analysis.get("risk_score", 0))
-            
-            cumulative_risk = state["max_risk"]
-            cumulative_indicators = list(state["reasons"])
-            
-            # Send WhatsApp Alert if risk is high (>60%) and alert hasn't been sent yet
-            if cumulative_risk > 0.6 and not state.get("alert_sent"):
-                # Run the alert in a background task so it doesn't block the webhook response
-                asyncio.create_task(
-                    asyncio.to_thread(
-                        send_whatsapp_alert, 
-                        cumulative_risk, 
-                        call_sid, 
-                        cumulative_indicators
-                    )
-                )
-                state["alert_sent"] = True
-        
-        # Publish event for frontend with cumulative context
-        event_hub.publish("VOICE_CALL_TRANSCRIPT", {
-            "call_sid": call_sid,
-            "from": from_number,
-            "text": transcript,
-            "analysis": analysis,
-            "cumulative": {
-                "max_risk": cumulative_risk,
-                "all_indicators": cumulative_indicators
-            },
-            "timestamp": str(int(asyncio.get_event_loop().time()))
-        })
-        
-    # Continue listening
-    vr = VoiceResponse()
-    gather = Gather(
-        input='speech',
-        action='/webhooks/twilio/voice/handle_speech',
-        speech_timeout='3'
-    )
-    vr.append(gather)
-    vr.redirect('/webhooks/twilio/voice')
-    
-    return Response(content=str(vr), media_type="application/xml")
+        call_sid = form_data.get("CallSid", "unknown")
+        caller = form_data.get("From", "unknown")
+        speech_result = form_data.get("SpeechResult")
+
+        logger.info("Voice webhook: CallSid=%s From=%s SpeechResult=%s", call_sid, caller, speech_result)
+
+        if speech_result:
+            # We got a transcript chunk — analyse, accumulate, and broadcast via SSE
+            try:
+                analysis = analyze_transcript(speech_result)
+                _accumulate_analysis(call_sid, analysis)
+                state = _call_state.get(call_sid, {})
+                payload = {
+                    "call_sid": call_sid,
+                    "from": caller,
+                    "text": speech_result,
+                    "analysis": analysis,
+                    "cumulative": {
+                        "max_risk": state.get("max_risk", analysis.get("risk_score", 0)),
+                        "all_indicators": sorted(state.get("all_indicators", set())),
+                    },
+                }
+                _live_calls[call_sid] = payload
+                event_hub.publish("VOICE_CALL_TRANSCRIPT", payload)
+            except Exception as analysis_err:
+                logger.error("Voice transcript analysis failed: %s", analysis_err)
+
+        # Always respond with <Gather>. If there is no speech, redirect back to
+        # this webhook so the call does not end at end-of-TwiML.
+        vr = VoiceResponse()
+        gather = vr.gather(
+            input="speech",
+            action="/webhooks/twilio/voice",
+            method="POST",
+            speech_timeout="auto",
+            action_on_empty_result=True,
+            language="en-IN",
+        )
+        gather.say("Please tell me what the caller is saying.", voice="alice")
+
+        # Twilio hangs up when it reaches the end of a document after <Gather>.
+        # Redirecting gives us another gather cycle when no input was captured.
+        vr.pause(length=1)
+        vr.redirect("/webhooks/twilio/voice", method="POST")
+
+        return Response(content=str(vr), media_type="application/xml")
+
+    except HTTPException:
+        raise  # Re-raise auth failures (403)
+    except Exception as e:
+        logger.error("Voice webhook unhandled error: %s", e, exc_info=True)
+        # Return minimal valid TwiML so Twilio doesn't get a 5xx
+        fallback = VoiceResponse()
+        fallback.say("An error occurred. Please try again later.", voice="alice")
+        return Response(content=str(fallback), media_type="application/xml")
+
 
 @router.post("/twilio/voice/status")
-async def handle_voice_status(request: Request):
-    """
-    Handles call status changes (completed, failed, etc).
-    Sends the final overall risk report.
-    """
-    form_data = await request.form()
-    call_sid = form_data.get('CallSid', 'unknown')
-    status = form_data.get('CallStatus', 'unknown')
-    
-    if status in ['completed', 'failed', 'busy', 'no-answer']:
-        logger.info(f"Call {call_sid} ended with status: {status}")
-        if call_sid in call_state:
-            state = call_state[call_sid]
+async def twilio_voice_status_webhook(request: Request):
+    """Handle Twilio voice call status callbacks (completed, busy, no-answer, etc.)."""
+    try:
+        form_data = await request.form()
+        _validate_twilio_signature(request, form_data)
+
+        call_sid = form_data.get("CallSid", "unknown")
+        call_status = form_data.get("CallStatus", "unknown")
+        caller = form_data.get("From", "unknown")
+        duration = form_data.get("CallDuration", "0")
+
+        logger.info("Voice status: CallSid=%s Status=%s Duration=%s", call_sid, call_status, duration)
+
+        if call_status in ("completed", "busy", "no-answer", "failed", "canceled"):
+            accumulated = _pop_call_state(call_sid)
+            _live_calls.pop(call_sid, None)
             summary = {
                 "call_sid": call_sid,
-                "from": state["from"],
-                "overall_risk": state["max_risk"],
-                "all_indicators": list(state.get("reasons", set())),
-                "duration_sec": form_data.get('CallDuration', '0'),
-                "status": status
+                "from": caller,
+                "status": call_status,
+                "duration_sec": duration,
+                "overall_risk": accumulated["max_risk"],
+                "all_indicators": accumulated["all_indicators"],
             }
-            
-            # Publish final summary
             event_hub.publish("VOICE_CALL_ENDED", summary)
-            
-            # Save to history
             voice_history_manager.add_call(summary)
-            
-            # Clean up
-            call_state.pop(call_sid, None)
-            
-    return Response(status_code=200)
+
+            # Send WhatsApp alert if risk is non-trivial
+            if accumulated["max_risk"] >= 20 and settings.ALERT_RECIPIENT_NUMBER:
+                try:
+                    indicators_str = ", ".join(accumulated["all_indicators"]) or "None"
+                    alert_msg = (
+                        f"🚨 *WinGineers Scam Alert*\n\n"
+                        f"Call from {caller} flagged.\n"
+                        f"Risk Score: {accumulated['max_risk']}/100\n"
+                        f"Indicators: {indicators_str}\n"
+                        f"Duration: {duration}s | Status: {call_status}"
+                    )
+                    wa_number = settings.TWILIO_WHATSAPP_NUMBER or settings.TWILIO_PHONE_NUMBER
+                    await send_async_verdict_reply(
+                        to_number=f"whatsapp:{settings.ALERT_RECIPIENT_NUMBER}",
+                        text_message=alert_msg,
+                    )
+                except Exception as wa_err:
+                    logger.error("Failed to send WhatsApp alert: %s", wa_err)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Voice status webhook error: %s", e, exc_info=True)
+
+    # Always return 200 with valid TwiML for status callbacks
+    return Response(content="<Response/>", media_type="application/xml")
+

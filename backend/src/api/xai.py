@@ -150,6 +150,22 @@ async def explain_text(request: ExplainRequest):
             shap_values=xai_result.get("shap_values", []),
             user_history_boost=user_boost
         )
+        # fuse_scores() returns key "fused_score", not "score"
+        fused_score_val = int(round(fused["fused_score"]))
+
+        # Derive severity and CTA from fused score
+        if fused_score_val >= 80:
+            severity = "CRITICAL"
+            cta = "This URL is very likely malicious. Do not visit or share it."
+        elif fused_score_val >= 60:
+            severity = "HIGH"
+            cta = "This URL shows strong signs of phishing. Verify before proceeding."
+        elif fused_score_val >= 40:
+            severity = "MODERATE"
+            cta = "This URL has some suspicious characteristics. Use caution."
+        else:
+            severity = "LOW"
+            cta = "This URL appears safe. Standard caution is still recommended."
 
         # 6. Record scan in user profile
         if request.user_id:
@@ -163,8 +179,8 @@ async def explain_text(request: ExplainRequest):
             user_profile_manager.record_scan(
                 user_id=request.user_id,
                 domain=domain,
-                risk_score=fused["score"],
-                category=_score_to_category(fused["score"])
+                risk_score=fused_score_val,
+                category=_score_to_category(fused_score_val)
             )
 
         return ExplainResponse(
@@ -173,9 +189,9 @@ async def explain_text(request: ExplainRequest):
             base_value=xai_result.get("base_value", 0.0),
             model_score=round(model_score, 2),
             model_label=model_label,
-            fused_score=fused["score"],
-            severity=fused["severity"],
-            cta=fused["cta"],
+            fused_score=fused_score_val,
+            severity=severity,
+            cta=cta,
             component_scores=fused["component_scores"],
             fallback=xai_result.get("fallback", True),
             timestamp=xai_result.get("timestamp", "")
@@ -183,7 +199,7 @@ async def explain_text(request: ExplainRequest):
 
     except Exception as e:
         logger.error(f"[XAI] Explain error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"XAI analysis failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="XAI analysis failed")
 
 
 @router.get("/xai/user-profile/{user_id}", tags=["XAI"])
@@ -249,19 +265,28 @@ async def explain_deepfake(request: DeepfakeExplainRequest):
         details = request.details or {}
 
         # Compute risk score (0-100)
+        # "Likely not Deepfake" is the inconclusive/borderline verdict from the
+        # reasoning engine. It means the ML signal was ambiguous — map it to
+        # LOW risk, not the misleading default of 50 (which rendered as HIGH).
         if verdict == "DEEPFAKE":
             risk_score = int(min(confidence * 100, 100))
         elif verdict == "AUTHENTIC":
-            risk_score = int(max((1 - confidence) * 100, 0))
+            # Confident authentic → near 0 risk
+            risk_score = int(max((1 - confidence) * 15, 0))
+        elif verdict in ("Likely not Deepfake", "INCONCLUSIVE"):
+            # Borderline / inconclusive — low risk, not mid-risk
+            risk_score = int(20 + (1 - confidence) * 10)   # 20-30 range
         else:
-            risk_score = 50
+            risk_score = 25  # unknown verdicts → low-medium
 
-        # Severity mapping
-        if risk_score >= 70:
+        risk_score = max(0, min(risk_score, 100))
+
+        # Severity mapping (tightened — old mapping made borderline = HIGH)
+        if risk_score >= 75:
             severity = "CRITICAL"
-        elif risk_score >= 50:
+        elif risk_score >= 55:
             severity = "HIGH"
-        elif risk_score >= 30:
+        elif risk_score >= 35:
             severity = "MODERATE"
         else:
             severity = "LOW"
@@ -352,7 +377,7 @@ async def explain_deepfake(request: DeepfakeExplainRequest):
 
     except Exception as e:
         logger.error(f"[XAI] Deepfake explain error: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Deepfake XAI analysis failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Deepfake XAI analysis failed")
 
 
 @router.post("/xai/deepfake-feedback", tags=["XAI"])

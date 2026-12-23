@@ -28,13 +28,11 @@ app = FastAPI(
 )
 
 # CORS middleware for Frontend to communicate with Backend
+# Origins are read from CORS_ORIGINS env var (comma-separated)
+_cors_origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "chrome-extension://*",
-        "http://localhost:5173",
-        "http://localhost:7860",
-    ],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -52,14 +50,34 @@ class DeepfakeResponse(BaseModel):
     key_factors: list | None = None
 
 
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc):
+    """Catch-all: return 500 JSON instead of letting the server crash."""
+    logger.error("Unhandled exception on %s %s: %s", request.method, request.url.path, exc, exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error"},
+    )
+
+
 @app.on_event("startup")
 async def startup_validate_llm():
-    """Validate Featherless LLM model availability at startup."""
+    """Validate Groq LLM model availability at startup."""
     try:
         from .services.featherless_llm import validate_model
         await validate_model()
     except Exception as e:
-        logger.error(f"LLM model validation error during startup: {e}")
+        logger.error(f"Groq LLM model validation error during startup: {e}")
+
+
+@app.on_event("startup")
+async def startup_log_routes():
+    """Log all registered routes for debugging webhook issues."""
+    for route in app.routes:
+        methods = getattr(route, "methods", None)
+        path = getattr(route, "path", str(route))
+        if methods:
+            logger.info("Registered route: %s %s", methods, path)
 
 
 # Routes - Webhooks
@@ -77,11 +95,21 @@ app.include_router(prompt_injection.router, prefix="/api", tags=["prompt_injecti
 # Routes - Mitigation Reports
 app.include_router(mitigation.router, prefix="/api", tags=["mitigation"])
 
-# Routes - Authentication
-from .api import auth
-app.include_router(auth.router, prefix="/auth", tags=["auth"])
+# Routes - SSE Event Stream
+@app.get("/api/events", tags=["Events"])
+async def sse_events():
+    """Server-Sent Events stream for real-time voice call updates."""
+    return StreamingResponse(
+        event_hub.subscribe(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 from .services.voice_history_manager import voice_history_manager
+from .api.webhooks import get_active_calls
 
 @app.get("/api/voice/history", tags=["Voice"])
 async def get_voice_history():
@@ -92,16 +120,18 @@ async def get_voice_history():
         logger.error(f"Error fetching voice history: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch voice history")
 
+@app.get("/api/voice/live", tags=["Voice"])
+async def get_live_voice_calls():
+    """Get currently active voice calls with their latest transcripts."""
+    try:
+        return get_active_calls()
+    except Exception as e:
+        logger.error(f"Error fetching live calls: {e}")
+        raise HTTPException(status_code=500, detail="Failed to fetch live calls")
 
-@app.get("/api/events", tags=["Real-time"])
-async def stream_events():
-    """
-    Server-Sent Events (SSE) endpoint to stream real-time threat alerts.
-    """
-    return StreamingResponse(
-        event_hub.subscribe(),
-        media_type="text/event-stream"
-    )
+# Routes - Authentication
+from .api import auth
+app.include_router(auth.router, prefix="/auth", tags=["auth"])
 
 
 # Routes - Deepfake Detection
@@ -146,22 +176,25 @@ async def detect_audio_deepfake(file: UploadFile = File(...)):
         result = await loop.run_in_executor(
             None, detector.detect_audio_deepfake, temp_file
         )
+        result = await analyze_with_reasoning(result, media_type="audio")
 
         return DeepfakeResponse(
             is_deepfake=result.get("is_deepfake"),
             confidence=result.get("confidence", 0.0),
             message=result.get("message"),
             error=result.get("error"),
+            reasoning=result.get("reasoning"),
+            key_factors=result.get("key_factors"),
             details={
                 k: v
                 for k, v in result.items()
-                if k not in ["is_deepfake", "confidence", "message", "error"]
+                if k not in ["is_deepfake", "confidence", "message", "error", "reasoning", "key_factors"]
             },
         )
 
     except Exception as e:
         logger.error(f"Error processing audio: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error during detection")
 
     finally:
         # Clean up temporary file
@@ -213,22 +246,25 @@ async def detect_video_deepfake(file: UploadFile = File(...)):
         result = await loop.run_in_executor(
             None, detector.detect_video_deepfake, temp_file
         )
+        result = await analyze_with_reasoning(result, media_type="video")
 
         return DeepfakeResponse(
             is_deepfake=result.get("is_deepfake"),
             confidence=result.get("confidence", 0.0),
             message=result.get("message"),
             error=result.get("error"),
+            reasoning=result.get("reasoning"),
+            key_factors=result.get("key_factors"),
             details={
                 k: v
                 for k, v in result.items()
-                if k not in ["is_deepfake", "confidence", "message", "error"]
+                if k not in ["is_deepfake", "confidence", "message", "error", "reasoning", "key_factors"]
             },
         )
 
     except Exception as e:
         logger.error(f"Error processing video: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error during detection")
 
     finally:
         # Clean up temporary file
@@ -267,8 +303,12 @@ async def detect_image_deepfake(file: UploadFile = File(...)):
 
     temp_file = None
     try:
-        # Save uploaded file temporarily
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".image") as tmp:
+        # Save uploaded file temporarily — preserve real extension so cv2.imread
+        # can use format hints and avoid silent read failures for WEBP/AVIF.
+        file_suffix = Path(file.filename).suffix.lower() if file.filename else ".jpg"
+        if file_suffix not in {".jpg", ".jpeg", ".png", ".webp", ".avif"}:
+            file_suffix = ".jpg"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=file_suffix) as tmp:
             contents = await file.read()
             tmp.write(contents)
             temp_file = tmp.name
@@ -279,22 +319,25 @@ async def detect_image_deepfake(file: UploadFile = File(...)):
         result = await loop.run_in_executor(
             None, detector.detect_image_deepfake, temp_file
         )
+        result = await analyze_with_reasoning(result, media_type="image")
 
         return DeepfakeResponse(
             is_deepfake=result.get("is_deepfake"),
             confidence=result.get("confidence", 0.0),
             message=result.get("message"),
             error=result.get("error"),
+            reasoning=result.get("reasoning"),
+            key_factors=result.get("key_factors"),
             details={
                 k: v
                 for k, v in result.items()
-                if k not in ["is_deepfake", "confidence", "message", "error"]
+                if k not in ["is_deepfake", "confidence", "message", "error", "reasoning", "key_factors"]
             },
         )
 
     except Exception as e:
         logger.error(f"Error processing image: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error during detection")
 
     finally:
         # Clean up temporary file
@@ -335,14 +378,17 @@ async def detect_deepfake(file: UploadFile = File(...)):
             result = await loop.run_in_executor(
                 None, detector.detect_audio_deepfake, temp_file
             )
+            media_type = "audio"
         elif file_ext in [".mp4", ".avi", ".mkv", ".mov", ".webm"]:
             result = await loop.run_in_executor(
                 None, detector.detect_video_deepfake, temp_file
             )
+            media_type = "video"
         elif file_ext in [".jpg", ".jpeg", ".png", ".webp", ".avif"]:
             result = await loop.run_in_executor(
                 None, detector.detect_image_deepfake, temp_file
             )
+            media_type = "image"
         else:
             return DeepfakeResponse(
                 is_deepfake=None,
@@ -350,21 +396,7 @@ async def detect_deepfake(file: UploadFile = File(...)):
                 error=f"Unsupported file format: {file_ext}",
             )
 
-        # Determine media type for reasoning engine
-        audio_exts = [".mp3", ".wav", ".ogg", ".m4a", ".flac"]
-        video_exts = [".mp4", ".avi", ".mkv", ".mov", ".webm"]
-        image_exts = [".jpg", ".jpeg", ".png", ".webp", ".avif"]
-        if file_ext in audio_exts:
-            media_type = "audio"
-        elif file_ext in video_exts:
-            media_type = "video"
-        elif file_ext in image_exts:
-            media_type = "image"
-        else:
-            media_type = "unknown"
-
-        # Run LLM reasoning on top of ML detection
-        result = await analyze_with_reasoning(result, media_type)
+        result = await analyze_with_reasoning(result, media_type=media_type)
 
         return DeepfakeResponse(
             is_deepfake=result.get("is_deepfake"),
@@ -382,7 +414,7 @@ async def detect_deepfake(file: UploadFile = File(...)):
 
     except Exception as e:
         logger.error(f"Error processing file: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal server error during detection")
 
     finally:
         # Clean up temporary file

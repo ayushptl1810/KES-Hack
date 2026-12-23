@@ -1,27 +1,20 @@
 # Use official Python runtime as base image
 FROM python:3.11-slim
 
-# Set working directory in container
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    libssl-dev \
-    libffi-dev \
-    python3-dev \
-    libopencv-dev \
-    libsm6 \
-    libxext6 \
-    libxrender-dev \
+# Install system dependencies for opencv-headless and audio processing
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libsndfile1 \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy requirements file
-COPY requirements.txt .
+RUN useradd -m -u 1000 user
+USER user
+ENV PATH="/home/user/.local/bin:$PATH"
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+WORKDIR /app
+
+COPY --chown=user ./requirements.txt requirements.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 
 # Copy backend source code
 COPY src/ ./src/

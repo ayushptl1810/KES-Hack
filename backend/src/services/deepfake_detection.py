@@ -26,11 +26,6 @@ class DeepfakeDetector:
 
     def _load_models(self):
         """Load deepfake detection models."""
-        if os.environ.get("LOAD_DEEPFAKE_MODELS", "false").lower() != "true":
-            logger.info("Skipping local deepfake models to dramatically speed up startup. To enable, set LOAD_DEEPFAKE_MODELS=true. For production, consider Serverless AI Hosting like Featherless.ai!")
-            # The fallback methods in the classes will be used instead.
-            return
-
         try:
             # Load audio deepfake detection model
             logger.info("Loading audio deepfake detection model...")
@@ -68,16 +63,27 @@ class DeepfakeDetector:
             return None
 
     def _load_video_model(self):
-        """Load video deepfake detection model from HuggingFace."""
+        """Load primary video deepfake detection model from HuggingFace.
+
+        Primary: Wvolf/ViT_Deepfake_Detection
+          — Fine-tuned ViT on a balanced real/fake dataset; less prone to
+            false positives on professional photography.
+        Fallback: prithivMLmods/Deep-Fake-Detector-v2-Model
+          — More aggressive GAN-focused detector, useful when primary unavailable.
+        """
         try:
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
-            # Using Deep-Fake-Detector-v2 for frame-based detection
-            model_name = "prithivMLmods/Deep-Fake-Detector-v2-Model"
-            logger.info(f"Loading video model: {model_name}")
+            # PRIMARY: Wvolf model — less biased toward studio/pro photography
+            model_name = "Wvolf/ViT_Deepfake_Detection"
+            logger.info(f"Loading primary video model: {model_name}")
 
             processor = AutoImageProcessor.from_pretrained(model_name)
             model = AutoModelForImageClassification.from_pretrained(model_name)
+
+            # Log id2label at startup for debugging
+            id2label = getattr(model.config, 'id2label', {})
+            logger.info(f"[Model] {model_name} id2label: {id2label}")
 
             return {
                 "processor": processor,
@@ -85,19 +91,23 @@ class DeepfakeDetector:
                 "model_name": model_name,
             }
         except Exception as e:
-            logger.warning(f"Could not load video model: {e}. Trying alternative...")
+            logger.warning(f"Could not load primary video model: {e}. Trying fallback...")
             return self._load_video_model_fallback()
 
     def _load_video_model_fallback(self):
-        """Load fallback video model."""
+        """Load fallback video model (prithivMLmods/Deep-Fake-Detector-v2-Model)."""
         try:
             from transformers import AutoImageProcessor, AutoModelForImageClassification
 
-            model_name = "Wvolf/ViT_Deepfake_Detection"
+            model_name = "prithivMLmods/Deep-Fake-Detector-v2-Model"
             logger.info(f"Loading fallback video model: {model_name}")
 
             processor = AutoImageProcessor.from_pretrained(model_name)
             model = AutoModelForImageClassification.from_pretrained(model_name)
+
+            # Log id2label at startup for debugging
+            id2label = getattr(model.config, 'id2label', {})
+            logger.info(f"[Model] {model_name} id2label: {id2label}")
 
             return {
                 "processor": processor,
@@ -182,51 +192,12 @@ class DeepfakeDetector:
             is_deepfake = bool(anomaly_score > threshold)
             confidence = min(anomaly_score / 2.0, 1.0)
 
-            # Enhanced audio features for richer analysis
-            audio_features = {}
-            try:
-                # MFCC — captures voice timbre (deepfakes often have unnatural timbre)
-                mfcc = librosa.feature.mfcc(y=audio, sr=sr, n_mfcc=13)
-                mfcc_mean = np.mean(mfcc, axis=1)
-                mfcc_std = np.std(mfcc, axis=1)
-                audio_features["mfcc_variance"] = float(np.mean(mfcc_std))
-
-                # Spectral contrast — captures harmonic vs. noise content
-                contrast = librosa.feature.spectral_contrast(y=audio, sr=sr)
-                audio_features["spectral_contrast_mean"] = float(np.mean(contrast))
-                audio_features["spectral_contrast_std"] = float(np.std(contrast))
-
-                # Chroma — captures pitch class distribution
-                chroma = librosa.feature.chroma_stft(y=audio, sr=sr)
-                audio_features["chroma_std"] = float(np.std(chroma))
-
-                # RMS Energy — captures volume dynamics
-                rms = librosa.feature.rms(y=audio)
-                audio_features["rms_std"] = float(np.std(rms))
-                audio_features["rms_mean"] = float(np.mean(rms))
-
-                # Use multi-feature anomaly score for better detection
-                feature_scores = [
-                    spectral_anomaly,
-                    zcr_anomaly,
-                    audio_features["mfcc_variance"] / 50.0,  # normalize
-                    audio_features["spectral_contrast_std"] / 20.0,  # normalize
-                ]
-                enhanced_anomaly = np.mean(feature_scores)
-                is_deepfake = bool(enhanced_anomaly > 0.4)
-                confidence = min(enhanced_anomaly, 1.0)
-                anomaly_score = float(enhanced_anomaly)
-            except Exception as feat_err:
-                logger.warning(f"Enhanced audio feature extraction partial failure: {feat_err}")
-
             return {
                 "is_deepfake": is_deepfake,
-                "confidence": float(min(confidence, 0.6)),
-                "method": "spectral_analysis_enhanced",
+                "confidence": float(confidence),
+                "method": "spectral_analysis_fallback",
                 "anomaly_score": float(anomaly_score),
-                "audio_features": audio_features,
-                "low_trust": True,
-                "message": "Audio deepfake detection completed (heuristic fallback — model unavailable, treat as inconclusive)",
+                "message": "Audio deepfake detection completed (fallback)",
             }
 
         except Exception as e:
@@ -237,7 +208,7 @@ class DeepfakeDetector:
                 "error": str(e),
             }
 
-    def detect_video_deepfake(self, video_path: str, sample_frames: int = 40) -> Dict[str, Any]:
+    def detect_video_deepfake(self, video_path: str, sample_frames: int = 16) -> Dict[str, Any]:
         """
         Detect deepfake in video file using HuggingFace model on frames.
 
@@ -289,38 +260,14 @@ class DeepfakeDetector:
                 if use_model:
                     # Use HuggingFace model for frame classification
                     try:
-                        self.set_current_frame(frame)
-                        faces = self._detect_faces(frame)
-                        
-                        if len(faces) > 0:
-                            # Process only the largest face or all faces
-                            for face in faces:
-                                x, y, w, h = face
-                                
-                                # Add 20% margin around the face for context
-                                margin_x = int(w * 0.2)
-                                margin_y = int(h * 0.2)
-                                
-                                x1 = max(0, x - margin_x)
-                                y1 = max(0, y - margin_y)
-                                x2 = min(frame.shape[1], x + w + margin_x)
-                                y2 = min(frame.shape[0], y + h + margin_y)
-                                
-                                face_img = frame[y1:y2, x1:x2]
-                                
-                                if face_img.size > 0:
-                                    score = self._classify_frame_with_model(face_img)
-                                    deepfake_scores.append(score)
-                                    analyzed_frames += 1
-                        else:
-                            # No face detected in this frame. Skip it.
-                            pass
+                        score = self._classify_frame_with_model(frame)
+                        deepfake_scores.append(score)
+                        analyzed_frames += 1
                     except Exception as e:
                         logger.warning(f"Model inference failed on frame: {e}")
                         use_model = False  # Fall back to face analysis
                 else:
                     # Fallback: Detect and analyze faces
-                    self.set_current_frame(frame)
                     faces = self._detect_faces(frame)
                     if len(faces) > 0:
                         for face in faces:
@@ -337,39 +284,50 @@ class DeepfakeDetector:
                     "message": "No deepfake features detected in video",
                 }
 
-            # Calculate statistics
-            avg_score = np.mean(deepfake_scores)
-            std_score = np.std(deepfake_scores)
-            max_score = np.max(deepfake_scores)
+            # Robust scoring: combine mean and median, dampen outliers
+            scores_arr = np.array(deepfake_scores)
+            avg_score = float(np.mean(scores_arr))
+            median_score = float(np.median(scores_arr))
+            std_score = float(np.std(scores_arr))
+            max_score = float(np.max(scores_arr))
 
-            # Threshold for deepfake detection
-            threshold = 0.5
-            is_deepfake = bool(avg_score > threshold)
+            # Use weighted blend of mean and median for outlier resistance
+            robust_score = 0.4 * avg_score + 0.6 * median_score
 
-            # Calibrated confidence: directional instead of always ≥0.5
-            # If deepfake: confidence reflects how sure we are it's fake
-            # If authentic: confidence reflects how sure we are it's real
-            if is_deepfake:
-                confidence = float(avg_score)  # e.g. 0.7 = "70% sure it's fake"
+            # Inter-quartile agreement: if >75% of frames agree, boost confidence
+            fake_votes = np.sum(scores_arr > 0.5)
+            real_votes = np.sum(scores_arr <= 0.5)
+            agreement_ratio = max(fake_votes, real_votes) / len(scores_arr)
+
+            # Dynamic threshold based on agreement
+            if agreement_ratio > 0.8:
+                threshold = 0.45  # Strong agreement → be more decisive
+            elif agreement_ratio < 0.6:
+                threshold = 0.55  # Weak agreement → be more cautious
             else:
-                confidence = float(1.0 - avg_score)  # e.g. avg=0.2 → 0.8 = "80% sure it's real"
+                threshold = 0.50
 
-            # Boost confidence when std is low (consistent signal = higher certainty)
-            if std_score < 0.1 and len(deepfake_scores) >= 10:
-                confidence = min(confidence + 0.1, 1.0)
+            is_deepfake = bool(robust_score > threshold)
+
+            # Confidence: directional distance from threshold, scaled by agreement
+            raw_conf = abs(robust_score - threshold) / (1.0 - threshold if robust_score > threshold else threshold)
+            confidence = float(min(raw_conf * agreement_ratio + 0.5, 1.0))
 
             model_name = "prithivMLmods/Deep-Fake-Detector-v2-Model" if use_model else "face_analysis"
 
             return {
                 "is_deepfake": is_deepfake,
-                "confidence": float(confidence),
-                "average_score": float(avg_score),
-                "max_score": float(max_score),
-                "std_score": float(std_score),
+                "confidence": confidence,
+                "average_score": avg_score,
+                "median_score": median_score,
+                "robust_score": float(robust_score),
+                "max_score": max_score,
+                "std_score": std_score,
+                "agreement_ratio": float(agreement_ratio),
                 "frames_analyzed": int(analyzed_frames),
                 "total_frames": int(frame_count),
+                "frame_scores": [float(s) for s in scores_arr],
                 "duration_seconds": float(frame_count / fps if fps > 0 else 0),
-                "frame_scores": [float(s) for s in deepfake_scores],
                 "model": model_name,
                 "message": "Video deepfake detection completed",
             }
@@ -414,63 +372,22 @@ class DeepfakeDetector:
             # Use HuggingFace model if available
             if self.video_model is not None:
                 try:
-                    self.set_current_frame(frame)
-                    faces = self._detect_faces(frame)
-                    
-                    scores = []
-                    if len(faces) > 0:
-                        for face in faces:
-                            x, y, w, h = face
-                            
-                            # Add 20% margin around the face
-                            margin_x = int(w * 0.2)
-                            margin_y = int(h * 0.2)
-                            
-                            x1 = max(0, x - margin_x)
-                            y1 = max(0, y - margin_y)
-                            x2 = min(frame.shape[1], x + w + margin_x)
-                            y2 = min(frame.shape[0], y + h + margin_y)
-                            
-                            face_img = frame[y1:y2, x1:x2]
-                            
-                            if face_img.size > 0:
-                                scores.append(self._classify_frame_with_model(face_img))
-                                
-                    if scores:
-                        score = np.mean(scores)
-                        is_deepfake = bool(score > 0.5)
-                        # Calibrated confidence: directional
-                        if is_deepfake:
-                            confidence = float(score)
-                        else:
-                            confidence = float(1.0 - score)
+                    score = self._classify_frame_with_model(frame)
+                    is_deepfake = bool(score > 0.5)
 
-                        return {
-                            "is_deepfake": is_deepfake,
-                            "confidence": confidence,
-                            "score": score,
-                            "model": self.video_model.get("model_name", "prithivMLmods/Deep-Fake-Detector-v2-Model"),
-                            "message": "Image deepfake detection completed",
-                        }
-                    else:
-                        # Fallback to full image if no faces found but we still want to try model
-                        score = self._classify_frame_with_model(frame)
-                        is_deepfake = bool(score > 0.5)
-                        
-                        # Lower confidence since it's a full frame and models expect faces
-                        if is_deepfake:
-                            confidence = float(score) * 0.6
-                        else:
-                            confidence = float(1.0 - score) * 0.6
-                            
-                        return {
-                            "is_deepfake": is_deepfake,
-                            "confidence": confidence,
-                            "score": score,
-                            "model": self.video_model.get("model_name", "prithivMLmods/Deep-Fake-Detector-v2-Model"),
-                            "message": "Image deepfake detection completed (full frame fallback)",
-                            "low_trust": True
-                        }
+                    logger.info(
+                        f"[ImageDetect] raw fake_prob={score:.4f}, "
+                        f"model={self.video_model.get('model_name', 'unknown')}"
+                    )
+
+                    # Return raw score only — let the reasoning engine compute
+                    # directional confidence. Do NOT pre-inflate with max(s, 1-s).
+                    return {
+                        "is_deepfake": is_deepfake,
+                        "score": float(score),
+                        "model": self.video_model.get("model_name", "Wvolf/ViT_Deepfake_Detection"),
+                        "message": "Image deepfake detection completed",
+                    }
                 except Exception as e:
                     logger.warning(f"Model inference failed on image: {e}")
 
@@ -481,11 +398,7 @@ class DeepfakeDetector:
                 scores = [self._analyze_face(face) for face in faces]
                 avg_score = np.mean(scores)
                 is_deepfake = bool(avg_score > 0.5)
-                # Calibrated confidence: directional
-                if is_deepfake:
-                    confidence = float(avg_score)
-                else:
-                    confidence = float(1.0 - avg_score)
+                confidence = float(max(avg_score, 1 - avg_score))
 
                 return {
                     "is_deepfake": is_deepfake,
@@ -512,7 +425,11 @@ class DeepfakeDetector:
 
 
     def _classify_frame_with_model(self, frame) -> float:
-        """Classify a frame using HuggingFace model."""
+        """Classify a frame using HuggingFace model.
+        
+        Dynamically resolves which output index corresponds to 'fake'
+        using the model's id2label config, rather than hardcoding an index.
+        """
         from PIL import Image
 
         try:
@@ -533,13 +450,57 @@ class DeepfakeDetector:
             # Get probabilities
             probs = torch.softmax(logits, dim=-1)
 
-            # Assuming class 1 is fake, class 0 is real
-            fake_prob = probs[0, 1].item()
+            # Resolve fake label index from model config
+            fake_idx = self._get_fake_label_index(model)
+            fake_prob = probs[0, fake_idx].item()
 
             return float(fake_prob)
         except Exception as e:
             logger.warning(f"Could not classify frame with model: {e}")
             raise
+
+    def _get_fake_label_index(self, model) -> int:
+        """Find which output index corresponds to 'fake' / 'deepfake' label.
+
+        Uses the model's id2label config to dynamically resolve the correct
+        index. Falls back to index 0 if no match is found.
+
+        Known mappings:
+          prithivMLmods/Deep-Fake-Detector-v2-Model: {0: 'Deepfake', 1: 'Realism'}
+          Wvolf/ViT_Deepfake_Detection:              {0: 'fake',     1: 'real'}
+        Both use index 0 = fake, so fallback to 0 is correct for these models.
+        """
+        # Cache the result on the instance
+        if hasattr(self, '_fake_label_idx') and self._fake_label_idx is not None:
+            return self._fake_label_idx
+
+        id2label = getattr(model.config, 'id2label', {})
+        logger.info(f"[LabelResolve] Model id2label mapping: {id2label}")
+
+        # Guard: empty id2label is a model load failure signal
+        if not id2label:
+            logger.error(
+                "[LabelResolve] id2label is EMPTY — model may not have loaded correctly. "
+                "Label resolution is unreliable. Defaulting to index 0."
+            )
+            self._fake_label_idx = 0
+            return 0
+
+        for idx, label in id2label.items():
+            idx = int(idx)
+            label_lower = label.lower()
+            if 'fake' in label_lower or 'manipulated' in label_lower or 'synthetic' in label_lower or 'deepfake' in label_lower:
+                logger.info(f"[LabelResolve] Resolved fake label: index={idx}, label='{label}'")
+                self._fake_label_idx = idx
+                return idx
+
+        # Fallback: index 0 is correct for both known models
+        logger.warning(
+            f"[LabelResolve] Could not find 'fake' label in id2label={id2label}. "
+            f"Defaulting to index 0 (correct for known ViT deepfake models)."
+        )
+        self._fake_label_idx = 0
+        return 0
 
     def _detect_faces(self, frame):
         """Detect faces in a frame using cascade classifier."""
@@ -587,7 +548,7 @@ class DeepfakeDetector:
             frequency_score = min(frequency_score / 10, 1.0)
 
             # Combined score
-            combined_score = blur_score * 0.6 + frequency_score * 0.4
+            combined_score = (blur_score * 0.6 + frequency_score * 0.4) / 2
             return float(combined_score)
 
         except Exception as e:

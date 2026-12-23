@@ -5,6 +5,7 @@
 
 const API_BASE = "http://localhost:7860";
 const RISK_THRESHOLD = 40; // Score at which we block
+const PROMPT_INJECTION_THRESHOLD = 25; // Score at which we flag prompt injections
 
 // Cache of recently scanned safe URLs (to avoid re-checking)
 const safeUrlCache = new Map();
@@ -23,6 +24,10 @@ const MAX_FILE_SIZE = 500 * 1024 * 1024; // 500 MB
 // Store for result modal window
 let deepfakeResultWindow = null;
 let pendingDeepfakeResult = null;
+
+// Store for prompt injection result window
+let promptGuardWindow = null;
+let pendingPromptGuardResult = null;
 
 // Extension-internal URLs we should never check
 const SKIP_PATTERNS = [
@@ -111,6 +116,66 @@ async function analyzeEmail(subject, sender, bodyText, links) {
 }
 
 /**
+ * Analyze prompt for injection patterns via backend API
+ */
+async function analyzePromptForInjection(promptText) {
+  try {
+    const response = await fetch(`${API_BASE}/api/analyze-prompt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: promptText }),
+    });
+
+    if (!response.ok) {
+      console.error("Prompt injection API error:", response.status);
+      return null;
+    }
+
+    const result = await response.json();
+    console.log("[PhishGuard] Prompt injection analysis:", {
+      is_injection: result.is_injection,
+      risk_score: result.risk_score,
+      classification: result.classification,
+      patterns: result.matched_patterns?.length || 0,
+    });
+    return result;
+  } catch (err) {
+    console.error("Failed to reach prompt injection API:", err.message);
+    return null;
+  }
+}
+
+/**
+ * Open prompt guard warning pop-up window
+ */
+function openPromptGuardWarning(result) {
+  // Close previous window if exists
+  if (promptGuardWindow) {
+    try {
+      chrome.windows.remove(promptGuardWindow.id);
+    } catch (err) {
+      console.log("[PhishGuard] Previous prompt guard window already closed");
+    }
+  }
+
+  // Store result for the warning page to fetch
+  pendingPromptGuardResult = result;
+
+  chrome.windows.create(
+    {
+      url: chrome.runtime.getURL("prompt_guard_warning.html"),
+      type: "popup",
+      width: 680,
+      height: 800,
+      focused: true,
+    },
+    (window) => {
+      promptGuardWindow = window;
+    }
+  );
+}
+
+/**
  * Analyze media for deepfakes
  */
 async function analyzeMediaForDeepfake(mediaUrl, mediaType) {
@@ -174,6 +239,11 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
       mediaUrl,
     );
 
+    // Warn (but allow) HTTP media downloads
+    if (!mediaUrl.startsWith('https://')) {
+      console.warn('[PhishGuard] Media URL uses HTTP (not HTTPS) — analysis will proceed but connection is not encrypted:', mediaUrl);
+    }
+
     // Download file
     const response = await fetch(mediaUrl, {
       method: "GET",
@@ -236,6 +306,8 @@ async function downloadAndAnalyzeMedia(mediaUrl, mediaType) {
         is_deepfake: analysisData.is_deepfake,
         confidence: analysisData.confidence,
         verdict,
+        reasoning: analysisData.reasoning || null,
+        key_factors: analysisData.key_factors || null,
         details: analysisData.details || {},
       },
     };
@@ -435,13 +507,15 @@ function inferMediaType(url) {
  * Open deepfake result modal window
  */
 function openDeepfakeResultModal(mediaUrl, mediaType) {
+  // Clear any stale result so the new window doesn't flash the old one
+  pendingDeepfakeResult = null;
+
   // Close previous window if exists
-  if (deepfakeResultWindow) {
-    try {
-      chrome.windows.remove(deepfakeResultWindow.id);
-    } catch (err) {
-      console.log("[PhishGuard] Previous result window already closed");
-    }
+  if (deepfakeResultWindow && deepfakeResultWindow.id) {
+    chrome.windows.remove(deepfakeResultWindow.id).catch((err) => {
+      console.log("[PhishGuard] Note: Previous result window already closed or unreachable.");
+    });
+    deepfakeResultWindow = null;
   }
 
   // Create window
@@ -460,7 +534,20 @@ function openDeepfakeResultModal(mediaUrl, mediaType) {
       analyzeMediaForDeepfake(mediaUrl, mediaType).then((result) => {
         pendingDeepfakeResult = result;
 
-        // Notify all extension pages (including our result window)
+        // Send result to the popup window's tab directly
+        // chrome.runtime.sendMessage from service worker doesn't reliably
+        // reach extension popup pages in MV3, so we target the tab instead.
+        if (deepfakeResultWindow && deepfakeResultWindow.tabs && deepfakeResultWindow.tabs.length > 0) {
+          const tabId = deepfakeResultWindow.tabs[0].id;
+          chrome.tabs.sendMessage(tabId, {
+            type: "DEEPFAKE_ANALYSIS_READY",
+            result,
+          }).catch(() => {
+            // Tab may not be ready yet — result will be fetched on demand via GET_DEEPFAKE_ANALYSIS_RESULT
+          });
+        }
+
+        // Also try runtime.sendMessage as a fallback
         chrome.runtime
           .sendMessage({
             type: "DEEPFAKE_ANALYSIS_READY",
@@ -496,10 +583,14 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   const storage = await chrome.storage.local.get("protectionEnabled");
   if (storage.protectionEnabled === false) return;
 
-  // Check if this URL was allowed by the user
+  // Check if this URL was allowed by the user (with expiry)
   const allowed = await chrome.storage.local.get("allowedUrls");
-  const allowedUrls = allowed.allowedUrls || [];
-  if (allowedUrls.includes(url)) return;
+  let allowedUrls = allowed.allowedUrls || [];
+  const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  // Filter expired entries
+  allowedUrls = allowedUrls.filter(entry => (now - (entry.addedAt || 0)) < TWENTY_FOUR_HOURS);
+  if (allowedUrls.some(entry => entry.url === url)) return;
 
   pendingChecks.add(url);
 
@@ -527,9 +618,11 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
         `&score=${result.riskScore}` +
         `&confidence=${result.confidence}` +
         `&reasons=${encodeURIComponent(JSON.stringify(result.reasons))}` +
-        `&category=${result.category}`;
+        `&category=${encodeURIComponent(result.category || 'unknown')}`;
 
-      chrome.tabs.update(details.tabId, { url: warningUrl });
+      chrome.tabs.update(details.tabId, { url: warningUrl }).catch(err => {
+        console.warn("[PhishGuard] Failed to redirect tab to warning page (tab likely closed):", err.message);
+      });
     }
   } catch (err) {
     console.error("Check failed:", err);
@@ -592,12 +685,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "ALLOW_URL") {
-    // User chose to continue anyway
+    // Validate: only extension pages can add to allowlist
+    if (!sender.id || sender.id !== chrome.runtime.id) {
+      console.warn('[PhishGuard] ALLOW_URL rejected — invalid sender:', sender.id);
+      sendResponse({ ok: false, error: 'unauthorized' });
+      return true;
+    }
+
     chrome.storage.local.get("allowedUrls", (data) => {
-      const urls = data.allowedUrls || [];
-      urls.push(message.url);
-      // Keep only last 100 allowed URLs
-      if (urls.length > 100) urls.shift();
+      let urls = data.allowedUrls || [];
+
+      // Expire entries older than 24 hours
+      const now = Date.now();
+      const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+      urls = urls.filter(entry => (now - (entry.addedAt || 0)) < TWENTY_FOUR_HOURS);
+
+      // Add new entry with timestamp
+      urls.push({ url: message.url, addedAt: now });
+
+      // Cap at 50 entries
+      if (urls.length > 50) urls.shift();
+
       chrome.storage.local.set({ allowedUrls: urls });
       sendResponse({ ok: true });
     });
@@ -614,10 +722,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "GET_DEEPFAKE_ANALYSIS_RESULT") {
     // Return pending result from context menu analysis
+    // Don't clear — the popup may re-request if messages were missed
     if (pendingDeepfakeResult) {
-      const result = pendingDeepfakeResult;
-      pendingDeepfakeResult = null; // Clear after sending
-      sendResponse(result);
+      sendResponse(pendingDeepfakeResult);
     } else {
       sendResponse(null);
     }
@@ -635,17 +742,134 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       });
     return true;
   }
+
+  if (message.type === "CHECK_PROMPT") {
+    // Analyze prompt text for injection patterns
+    analyzePromptForInjection(message.prompt)
+      .then((result) => {
+        sendResponse(result);
+      })
+      .catch(() => {
+        sendResponse(null);
+      });
+    return true; // async response
+  }
+
+  if (message.type === "PROMPT_INJECTION_DETECTED") {
+    // Content script detected an injection — open warning and send notification
+    const result = message.result;
+
+    // Chrome notification
+    if (result.risk_score >= 55) {
+      chrome.notifications.create({
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/shield-128.png"),
+        title: `🛡️ PROMPT INJECTION (${result.risk_score}/100)`,
+        message: result.summary || "Prompt injection pattern detected in your input!",
+        priority: 2,
+      });
+    }
+
+    // Open detailed warning window
+    openPromptGuardWarning(result);
+
+    // Update badge
+    chrome.action.setBadgeText({ text: result.risk_score.toString() });
+    chrome.action.setBadgeBackgroundColor({ color: "#EF4444" });
+
+    // Clear badge after 10 seconds
+    setTimeout(() => {
+      chrome.action.setBadgeText({ text: "" });
+    }, 10000);
+
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (message.type === "OPEN_PROMPT_GUARD_WARNING") {
+    // Content script overlay "View Full Report" button
+    openPromptGuardWarning(message.result);
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  if (message.type === "GET_PROMPT_GUARD_RESULT") {
+    // Warning page requests the pending result
+    if (pendingPromptGuardResult) {
+      const result = pendingPromptGuardResult;
+      pendingPromptGuardResult = null;
+      sendResponse(result);
+    } else {
+      sendResponse(null);
+    }
+    return true;
+  }
+
+  if (message.type === "SUBMIT_FEEDBACK") {
+    // Submit user feedback on a detection result
+    fetch(`${API_BASE}/api/xai/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: message.url,
+        original_verdict: message.originalVerdict,
+        original_score: message.originalScore,
+        user_label: message.userLabel,
+        user_id: message.userId || null,
+      }),
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        console.log("[PhishGuard] Feedback submitted:", data);
+        sendResponse(data);
+      })
+      .catch((err) => {
+        console.error("[PhishGuard] Feedback submission failed:", err);
+        sendResponse(null);
+      });
+    return true;
+  }
+
+  if (message.type === "SUBMIT_DEEPFAKE_FEEDBACK") {
+    // Submit user feedback on a deepfake detection result
+    fetch(`${API_BASE}/api/xai/deepfake-feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        media_url: message.mediaUrl,
+        original_verdict: message.originalVerdict,
+        original_confidence: message.originalConfidence,
+        user_label: message.userLabel,
+        user_id: message.userId || null,
+      }),
+    })
+      .then((r) => r.json())
+      .then((data) => {
+        console.log("[PhishGuard] Deepfake feedback submitted:", data);
+        sendResponse(data);
+      })
+      .catch((err) => {
+        console.error("[PhishGuard] Deepfake feedback submission failed:", err);
+        sendResponse(null);
+      });
+    return true;
+  }
 });
 
 // Initialize protection as enabled on install
 chrome.runtime.onInstalled.addListener(() => {
+  // Generate anonymous user ID
+  const randomBytes = new Uint8Array(12);
+  crypto.getRandomValues(randomBytes);
+  const userId = 'pg_' + Date.now().toString(36) + '_' + Array.from(randomBytes, b => b.toString(16).padStart(2, '0')).join('');
   chrome.storage.local.set({
     protectionEnabled: true,
     allowedUrls: [],
     deepfakeHistory: [],
+    phishguardUserId: userId,
   });
   createDeepfakeContextMenus();
-  console.log("🛡️ PhishGuard installed and active with deepfake detection");
+  console.log('\u{1F6E1}\uFE0F PhishGuard installed with user ID:', userId);
 });
 
 // Also create context menus on startup
